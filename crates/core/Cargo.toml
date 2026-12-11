@@ -1,0 +1,16 @@
+[package]
+name = "live-photo-merger-core"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# Exposes test helpers to the tests of other workspace crates.
+test-utils = []
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

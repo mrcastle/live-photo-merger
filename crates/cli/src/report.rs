@@ -1,7 +1,7 @@
 //! Writes the overlap report as text or JSON.
 
-use crate::probe::{Skipped, TimeSource};
-use crate::timeline::{Overlap, Strength, Timeline};
+use live_photo_merger_core::probe::{Skipped, TimeSource};
+use live_photo_merger_core::timeline::{Overlap, Strength, Timeline};
 use serde::Serialize;
 use std::fmt;
 use std::path::Path;
@@ -368,9 +368,9 @@ fn round(seconds: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frames::Frame;
-    use crate::probe::{test_clip, Clip};
-    use crate::timeline;
+    use live_photo_merger_core::frames::Frame;
+    use live_photo_merger_core::probe::{test_clip, Clip};
+    use live_photo_merger_core::timeline;
 
     fn sample() -> Timeline {
         let frames = |values: [u8; 4]| -> Vec<Frame> {

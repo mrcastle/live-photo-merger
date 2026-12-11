@@ -1,0 +1,7 @@
+//! Finds iPhone Live Photo clips that overlap, and merges clips in capture
+//! order. It does not print: the programs that use it show the results.
+
+pub mod frames;
+pub mod merge;
+pub mod probe;
+pub mod timeline;
