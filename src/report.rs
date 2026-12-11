@@ -1,29 +1,39 @@
 //! Writes the overlap report as text or JSON.
 
-use crate::probe::TimeSource;
+use crate::probe::{Skipped, TimeSource};
 use crate::timeline::{Overlap, Strength, Timeline};
 use serde::Serialize;
-use std::fmt::{self, Write};
+use std::fmt;
 use std::path::Path;
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
-/// A file that the tool could not read, and why.
-#[derive(Debug, Clone, Serialize)]
-pub struct Skipped {
-    pub file: String,
-    pub reason: String,
-}
-
 /// Returns the report as text, with the timeline in merge order.
 pub fn text(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> String {
-    let mut out = String::new();
-    write_text(&mut out, input, timeline, skipped).expect("writing to a String does not fail");
-    out
+    TextReport {
+        input,
+        timeline,
+        skipped,
+    }
+    .to_string()
+}
+
+/// Writing through `Display` lets the section writers use `?`, with no
+/// error to handle for the `String` that `text` returns.
+struct TextReport<'a> {
+    input: &'a Path,
+    timeline: &'a Timeline,
+    skipped: &'a [Skipped],
+}
+
+impl fmt::Display for TextReport<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_text(f, self.input, self.timeline, self.skipped)
+    }
 }
 
 fn write_text(
-    out: &mut String,
+    out: &mut fmt::Formatter<'_>,
     input: &Path,
     timeline: &Timeline,
     skipped: &[Skipped],
@@ -84,7 +94,7 @@ fn write_text(
 }
 
 fn write_summary(
-    out: &mut String,
+    out: &mut fmt::Formatter<'_>,
     input: &Path,
     timeline: &Timeline,
     skipped: &[Skipped],
@@ -144,7 +154,7 @@ fn write_summary(
 }
 
 /// Writes one line per clip in merge order, with each group drawn as a block.
-fn write_timeline(out: &mut String, timeline: &Timeline, width: usize) -> fmt::Result {
+fn write_timeline(out: &mut fmt::Formatter<'_>, timeline: &Timeline, width: usize) -> fmt::Result {
     let clips = &timeline.clips;
     let group_index = timeline.group_index();
     writeln!(out, "\nTimeline")?;
@@ -206,7 +216,7 @@ fn write_timeline(out: &mut String, timeline: &Timeline, width: usize) -> fmt::R
 }
 
 /// Writes a heading and its indented lines, or "none" if there are no lines.
-fn write_section(out: &mut String, heading: &str, lines: &[String]) -> fmt::Result {
+fn write_section(out: &mut fmt::Formatter<'_>, heading: &str, lines: &[String]) -> fmt::Result {
     writeln!(out, "\n{heading}")?;
     if lines.is_empty() {
         writeln!(out, "  none")?;
@@ -281,7 +291,12 @@ struct JsonOverlap<'a> {
 }
 
 /// Returns the report as pretty-printed JSON, with the clips in merge order.
-pub fn json(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> String {
+///
+/// # Errors
+///
+/// Returns the error from `serde_json`. The report holds only strings,
+/// numbers and lists, so this does not occur in practice.
+pub fn json(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> serde_json::Result<String> {
     let clips = &timeline.clips;
     let group_index = timeline.group_index();
 
@@ -341,7 +356,7 @@ pub fn json(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> String {
         skipped,
     };
 
-    serde_json::to_string_pretty(&report).expect("report types always serialize")
+    serde_json::to_string_pretty(&report)
 }
 
 /// Rounds to milliseconds, the precision of the frame offsets.
@@ -413,7 +428,7 @@ mod tests {
     #[test]
     fn json_lists_clips_groups_and_overlaps() {
         let value: serde_json::Value =
-            serde_json::from_str(&json(Path::new("in"), &sample(), &[])).unwrap();
+            serde_json::from_str(&json(Path::new("in"), &sample(), &[]).unwrap()).unwrap();
 
         assert_eq!(value["clips"][1]["file"], "B");
         assert_eq!(value["clips"][1]["group"], 1);

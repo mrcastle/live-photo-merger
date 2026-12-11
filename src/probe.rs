@@ -3,6 +3,8 @@
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,6 +37,13 @@ pub struct Clip {
     pub live_photo: bool,
 }
 
+/// A file that the tool could not read, and why.
+#[derive(Debug, Clone, Serialize)]
+pub struct Skipped {
+    pub file: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct FfprobeOutput {
     format: FormatInfo,
@@ -45,6 +54,47 @@ struct FormatInfo {
     duration: Option<String>,
     #[serde(default)]
     tags: HashMap<String, String>,
+}
+
+/// Reads every file in `folder` with the given extension (any case). Files
+/// that ffprobe cannot read go in the second list, with the reason.
+///
+/// # Errors
+///
+/// Returns an error if the folder cannot be read.
+pub fn probe_folder(folder: &Path, extension: &str) -> io::Result<(Vec<Clip>, Vec<Skipped>)> {
+    let mut clips = Vec::new();
+    let mut skipped = Vec::new();
+    for path in find_files(folder, extension)? {
+        match probe_clip(&path) {
+            Ok(clip) => clips.push(clip),
+            Err(reason) => skipped.push(Skipped {
+                file: file_name(&path),
+                reason,
+            }),
+        }
+    }
+    Ok((clips, skipped))
+}
+
+fn find_files(folder: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        let matches = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension));
+        if matches && path.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Reads a clip's metadata with ffprobe.
@@ -81,10 +131,7 @@ fn clip_from_format(path: &Path, format: &FormatInfo) -> Result<Clip, String> {
 
     Ok(Clip {
         path: path.to_path_buf(),
-        name: path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        name: file_name(path),
         capture_time,
         time_source,
         duration,
@@ -108,7 +155,7 @@ fn capture_time(tags: &HashMap<String, String>) -> Option<(DateTime<FixedOffset>
 /// Returns a Live Photo clip captured `capture_second` seconds after a fixed
 /// time, for tests in other modules.
 #[cfg(test)]
-pub fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
+pub(crate) fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
     let base = DateTime::parse_from_rfc3339("2024-01-01T12:00:00+00:00").unwrap();
     Clip {
         path: PathBuf::from(name),
