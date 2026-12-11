@@ -8,6 +8,7 @@ mod timeline;
 
 use clap::{Arg, ArgAction, Command as ClapCommand};
 use report::Skipped;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -167,10 +168,7 @@ fn merge_videos(paths: &[&Path], output_path: &Path) -> Result<(), Box<dyn std::
     let temp_list_path = output_path.with_extension("txt");
     let mut file_list = String::new();
     for path in paths {
-        file_list.push_str(&format!(
-            "file '{}'\n",
-            std::path::absolute(path)?.display()
-        ));
+        writeln!(file_list, "file '{}'", std::path::absolute(path)?.display())?;
     }
     fs::write(&temp_list_path, file_list)?;
 

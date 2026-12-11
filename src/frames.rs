@@ -111,6 +111,10 @@ pub fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the expected values are exact, so exact comparison is correct"
+)]
 mod tests {
     use super::*;
 

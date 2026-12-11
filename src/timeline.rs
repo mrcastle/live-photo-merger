@@ -358,6 +358,10 @@ fn covered_seconds(intervals: &[(f64, f64)]) -> f64 {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the expected values are exact, so exact comparison is correct"
+)]
 mod tests {
     use super::*;
     use crate::probe::test_clip as clip;
@@ -378,7 +382,7 @@ mod tests {
     fn build_with(clips: Vec<Clip>, clip_frames: &[(&str, Vec<Frame>)]) -> Timeline {
         let by_name: HashMap<String, Vec<Frame>> = clip_frames
             .iter()
-            .map(|(n, f)| (n.to_string(), f.clone()))
+            .map(|&(n, ref f)| (n.to_string(), f.clone()))
             .collect();
         build(clips, |c| Ok(by_name[&c.name].clone())).unwrap()
     }

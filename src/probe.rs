@@ -66,10 +66,10 @@ pub fn probe_clip(path: &Path) -> Result<Clip, String> {
 
     let probe: FfprobeOutput =
         serde_json::from_slice(&output.stdout).map_err(|e| format!("bad ffprobe output: {e}"))?;
-    clip_from_format(path, probe.format)
+    clip_from_format(path, &probe.format)
 }
 
-fn clip_from_format(path: &Path, format: FormatInfo) -> Result<Clip, String> {
+fn clip_from_format(path: &Path, format: &FormatInfo) -> Result<Clip, String> {
     let (capture_time, time_source) =
         capture_time(&format.tags).ok_or("no capture time (creationdate or creation_time)")?;
 
@@ -121,6 +121,10 @@ pub fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "the expected values are exact, so exact comparison is correct"
+)]
 mod tests {
     use super::*;
 
@@ -129,7 +133,7 @@ mod tests {
             duration: duration.map(String::from),
             tags: tags
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|&(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         }
     }
@@ -138,7 +142,7 @@ mod tests {
     fn creationdate_keeps_its_offset() {
         let clip = clip_from_format(
             Path::new("IMG_1.MOV"),
-            format(
+            &format(
                 Some("2.733333"),
                 &[
                     (CREATIONDATE_TAG, "2024-01-01T09:30:00-0500"),
@@ -151,7 +155,7 @@ mod tests {
 
         assert_eq!(clip.time_source, TimeSource::Creationdate);
         assert_eq!(clip.capture_time.to_rfc3339(), "2024-01-01T09:30:00-05:00");
-        assert_eq!(clip.duration, 2.733333);
+        assert_eq!(clip.duration, 2.733_333);
         assert!(clip.live_photo);
         assert_eq!(clip.name, "IMG_1.MOV");
     }
@@ -160,7 +164,7 @@ mod tests {
     fn falls_back_to_creation_time() {
         let clip = clip_from_format(
             Path::new("IMG_2.MOV"),
-            format(
+            &format(
                 Some("1.0"),
                 &[(CREATION_TIME_TAG, "2024-01-01T14:30:01.000000Z")],
             ),
@@ -174,7 +178,7 @@ mod tests {
 
     #[test]
     fn missing_capture_time_is_an_error() {
-        let err = clip_from_format(Path::new("x.MOV"), format(Some("1.0"), &[])).unwrap_err();
+        let err = clip_from_format(Path::new("x.MOV"), &format(Some("1.0"), &[])).unwrap_err();
         assert!(err.contains("no capture time"));
     }
 
@@ -182,7 +186,7 @@ mod tests {
     fn missing_duration_is_an_error() {
         let err = clip_from_format(
             Path::new("x.MOV"),
-            format(None, &[(CREATION_TIME_TAG, "2024-01-01T14:30:01Z")]),
+            &format(None, &[(CREATION_TIME_TAG, "2024-01-01T14:30:01Z")]),
         )
         .unwrap_err();
         assert_eq!(err, "no duration");

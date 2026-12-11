@@ -3,6 +3,7 @@
 use crate::probe::TimeSource;
 use crate::timeline::{Overlap, Strength, Timeline};
 use serde::Serialize;
+use std::fmt::{self, Write};
 use std::path::Path;
 
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
@@ -16,83 +17,162 @@ pub struct Skipped {
 
 /// Returns the report as text, with the timeline in merge order.
 pub fn text(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> String {
-    let clips = &timeline.clips;
     let mut out = String::new();
+    write_text(&mut out, input, timeline, skipped).expect("writing to a String does not fail");
+    out
+}
 
-    out += "Live Photo overlap report\n";
-    out += &format!("Input:     {}\n", input.display());
-    out += &format!(
-        "Clips:     {} read, {} skipped\n",
+fn write_text(
+    out: &mut String,
+    input: &Path,
+    timeline: &Timeline,
+    skipped: &[Skipped],
+) -> fmt::Result {
+    let clips = &timeline.clips;
+    let width = clips.iter().map(|c| c.name.len()).max().unwrap_or(0);
+
+    write_summary(out, input, timeline, skipped)?;
+    write_timeline(out, timeline, width)?;
+
+    let weak: Vec<String> = timeline
+        .overlaps
+        .iter()
+        .filter(|o| o.is_weak())
+        .map(|o| {
+            format!(
+                "{:<width$}  {:<width$}  {:>+8.3} s  {}",
+                clips[o.a].name,
+                clips[o.b].name,
+                o.offset,
+                describe(o)
+            )
+        })
+        .collect();
+    write_section(
+        out,
+        "Check these overlaps (one frame, near-identical, or offset unclear)",
+        &weak,
+    )?;
+
+    let others: Vec<String> = clips
+        .iter()
+        .filter(|c| !c.live_photo)
+        .map(|c| format!("{:<width$}  {:>5.1} s", c.name, c.duration))
+        .collect();
+    write_section(out, "Not Live Photos (kept in the merge)", &others)?;
+
+    let save_time: Vec<String> = clips
+        .iter()
+        .filter(|c| c.time_source == TimeSource::CreationTime)
+        .map(|c| format!("{:<width$}  {}", c.name, c.capture_time.format(TIME_FORMAT)))
+        .collect();
+    write_section(out, "Save time used (no creationdate)", &save_time)?;
+
+    let skipped: Vec<String> = skipped
+        .iter()
+        .map(|s| format!("{}: {}", s.file, s.reason))
+        .collect();
+    write_section(out, "Skipped", &skipped)?;
+
+    if !timeline.groups.is_empty() {
+        writeln!(
+            out,
+            "\nThe merge joins whole clips, so it repeats the footage that overlaps."
+        )?;
+    }
+    Ok(())
+}
+
+fn write_summary(
+    out: &mut String,
+    input: &Path,
+    timeline: &Timeline,
+    skipped: &[Skipped],
+) -> fmt::Result {
+    let clips = &timeline.clips;
+    writeln!(out, "Live Photo overlap report")?;
+    writeln!(out, "Input:     {}", input.display())?;
+    writeln!(
+        out,
+        "Clips:     {} read, {} skipped",
         clips.len(),
         skipped.len()
-    );
+    )?;
     if let (Some(first), Some(last)) = (clips.first(), clips.last()) {
         let with_zone = format!("{TIME_FORMAT} %:z");
-        out += &format!(
-            "Span:      {} to {}\n",
+        writeln!(
+            out,
+            "Span:      {} to {}",
             first.capture_time.format(&with_zone),
             last.capture_time.format(&with_zone)
-        );
+        )?;
     }
     if timeline.groups.is_empty() {
-        out += "Overlaps:  none\n";
-    } else {
-        let grouped: usize = timeline.groups.iter().map(|g| g.clips.len()).sum();
-        let repeated: f64 = timeline.groups.iter().map(|g| g.repeated).sum();
-        out += &format!(
-            "Overlaps:  {} groups, {} clips, {:.1} s of repeated footage\n",
-            timeline.groups.len(),
-            grouped,
-            repeated
-        );
-        let count = |s: Strength| {
-            timeline
-                .overlaps
-                .iter()
-                .filter(|o| o.strength() == s)
-                .count()
-        };
-        let single = timeline
-            .overlaps
-            .iter()
-            .filter(|o| o.frames_matched == 1)
-            .count();
-        out += &format!(
-            "Matches:   {} pairs: {} identical, {} near-identical, {} offset unclear; {} on one frame\n",
-            timeline.overlaps.len(),
-            count(Strength::Identical),
-            count(Strength::NearIdentical),
-            count(Strength::OffsetUnclear),
-            single
-        );
+        return writeln!(out, "Overlaps:  none");
     }
 
-    out += "\nTimeline\n";
-    let width = clips.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    let grouped: usize = timeline.groups.iter().map(|g| g.clips.len()).sum();
+    let repeated: f64 = timeline.groups.iter().map(|g| g.repeated).sum();
+    writeln!(
+        out,
+        "Overlaps:  {} groups, {} clips, {:.1} s of repeated footage",
+        timeline.groups.len(),
+        grouped,
+        repeated
+    )?;
+    let count = |s: Strength| {
+        timeline
+            .overlaps
+            .iter()
+            .filter(|o| o.strength() == s)
+            .count()
+    };
+    let single = timeline
+        .overlaps
+        .iter()
+        .filter(|o| o.frames_matched == 1)
+        .count();
+    writeln!(
+        out,
+        "Matches:   {} pairs: {} identical, {} near-identical, {} offset unclear; {} on one frame",
+        timeline.overlaps.len(),
+        count(Strength::Identical),
+        count(Strength::NearIdentical),
+        count(Strength::OffsetUnclear),
+        single
+    )
+}
+
+/// Writes one line per clip in merge order, with each group drawn as a block.
+fn write_timeline(out: &mut String, timeline: &Timeline, width: usize) -> fmt::Result {
+    let clips = &timeline.clips;
     let group_index = timeline.group_index();
+    writeln!(out, "\nTimeline")?;
 
     for i in timeline.merge_order() {
         let clip = &clips[i];
         let time = clip.capture_time.format(TIME_FORMAT);
 
         let Some(g) = group_index[i] else {
-            out += &format!(
-                "    {:<width$}  {}  {:8}  {:>5.1} s\n",
+            writeln!(
+                out,
+                "    {:<width$}  {}  {:8}  {:>5.1} s",
                 clip.name, time, "", clip.duration
-            );
+            )?;
             continue;
         };
 
         let group = &timeline.groups[g];
         let position = group.position(i);
         if position == 0 {
-            out += &format!(
-                "  ┌ group {}: {} clips, {:.1} s long, {:.1} s repeated\n",
+            writeln!(
+                out,
+                "  ┌ group {}: {} clips, {:.1} s long, {:.1} s repeated",
                 g + 1,
                 group.clips.len(),
                 group.span,
                 group.repeated
-            );
+            )?;
         }
 
         let bar = if position + 1 == group.clips.len() {
@@ -101,80 +181,40 @@ pub fn text(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> String {
             '│'
         };
         let start = format!("{:+.3}", group.starts[position]);
-        out += &format!(
+        write!(
+            out,
             "  {bar} {:<width$}  {}  {:>8}  {:>5.1} s",
             clip.name, time, start, clip.duration
-        );
+        )?;
 
         if position > 0 {
             let previous = group.clips[position - 1];
             let previous_end = group.starts[position - 1] + clips[previous].duration;
             let overlap = previous_end - group.starts[position];
             if overlap > 0.0 {
-                out += &format!("  overlaps previous by {overlap:.1} s");
+                write!(out, "  overlaps previous by {overlap:.1} s")?;
                 if let Some(o) = timeline.find_overlap(previous, i) {
-                    out += &format!(" ({})", describe(o));
+                    write!(out, " ({})", describe(o))?;
                 }
             } else {
-                out += "  no overlap with previous";
+                write!(out, "  no overlap with previous")?;
             }
         }
-        out += "\n";
+        writeln!(out)?;
     }
+    Ok(())
+}
 
-    out += "\nCheck these overlaps (one frame, near-identical, or offset unclear)\n";
-    let weak: Vec<_> = timeline.overlaps.iter().filter(|o| o.is_weak()).collect();
-    if weak.is_empty() {
-        out += "  none\n";
+/// Writes a heading and its indented lines, or "none" if there are no lines.
+fn write_section(out: &mut String, heading: &str, lines: &[String]) -> fmt::Result {
+    writeln!(out, "\n{heading}")?;
+    if lines.is_empty() {
+        writeln!(out, "  none")?;
     }
-    for o in weak {
-        out += &format!(
-            "  {:<width$}  {:<width$}  {:>+8.3} s  {}\n",
-            clips[o.a].name,
-            clips[o.b].name,
-            o.offset,
-            describe(o)
-        );
+    for line in lines {
+        writeln!(out, "  {line}")?;
     }
-
-    out += "\nNot Live Photos (kept in the merge)\n";
-    let others: Vec<_> = clips.iter().filter(|c| !c.live_photo).collect();
-    if others.is_empty() {
-        out += "  none\n";
-    }
-    for clip in others {
-        out += &format!("  {:<width$}  {:>5.1} s\n", clip.name, clip.duration);
-    }
-
-    out += "\nSave time used (no creationdate)\n";
-    let save_time: Vec<_> = clips
-        .iter()
-        .filter(|c| c.time_source == TimeSource::CreationTime)
-        .collect();
-    if save_time.is_empty() {
-        out += "  none\n";
-    }
-    for clip in save_time {
-        out += &format!(
-            "  {:<width$}  {}\n",
-            clip.name,
-            clip.capture_time.format(TIME_FORMAT)
-        );
-    }
-
-    out += "\nSkipped\n";
-    if skipped.is_empty() {
-        out += "  none\n";
-    }
-    for s in skipped {
-        out += &format!("  {}: {}\n", s.file, s.reason);
-    }
-
-    if !timeline.groups.is_empty() {
-        out += "\nThe merge joins whole clips, so it repeats the footage that overlaps.\n";
-    }
-
-    out
+    Ok(())
 }
 
 /// Returns how many frames matched and how well, for one overlap.
