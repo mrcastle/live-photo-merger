@@ -515,7 +515,7 @@ mod tests {
                 ("C", frames(0.0, &[30])),
             ],
         );
-        assert!(t.groups.is_empty());
+        assert_eq!(t.groups, []);
         assert_eq!(names(&t, &t.merge_order()), ["A", "B", "C"]);
     }
 
@@ -527,7 +527,7 @@ mod tests {
             Ok(Vec::new())
         })
         .unwrap();
-        assert!(loaded.is_empty());
+        assert_eq!(loaded, Vec::<String>::new());
     }
 
     #[test]
