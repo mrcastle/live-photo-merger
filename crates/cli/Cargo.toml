@@ -2,6 +2,7 @@
 name = "live-photo-merger"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 live-photo-merger-core.workspace = true

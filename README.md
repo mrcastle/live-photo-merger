@@ -159,3 +159,7 @@ Do not put names, dates or footage from real clips in a test.
 ### Doc comments
 
 Use `///` for items and `//!` for modules. Start with a one-line summary, for example "Returns …". Add `# Errors` and `# Panics` sections where they apply. Use `//` only for a reason that the code cannot show.
+
+## License
+
+[MIT](LICENSE)
