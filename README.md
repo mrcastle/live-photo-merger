@@ -92,12 +92,13 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 ## Limits
 
 - The merge joins whole clips. Footage that two clips share is in the merged video two times.
+- The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
 - A file name with an apostrophe (`'`) causes the merge to fail.
 - A report decodes every candidate clip. For about 100 clips this takes 1 to 2 minutes.
 
-## Test files
+## Local folders
 
-Put test clips in `source-files/` and outputs in `output-files/`. Git ignores both folders. Do not commit video files. The clips are personal videos.
+You can keep your clips in `source-files/` and the merged video in `output-files/`, in the repo root. Git ignores both folders. Do not commit videos: they can show people, places and capture times.
 
 ```
 cargo run --release -p live-photo-merger -- --input source-files --output output-files
@@ -120,6 +121,7 @@ crates/
   cli/              live-photo-merger: the command line tool
     src/main.rs       arguments and the run steps
     src/report.rs     text and JSON report
+    tests/            end-to-end tests of the program
 ```
 
 Rules:
@@ -147,6 +149,12 @@ cargo test
 ```
 
 The Clippy `pedantic` group is on. Fix a warning, or allow the lint with a reason.
+
+### Tests
+
+The tests do not need real clips. The unit tests use made-up data. The end-to-end tests make short clips with ffmpeg, with a known overlap, and run the program on them. They need an ffmpeg build with the `libx264` encoder.
+
+Do not put names, dates or footage from real clips in a test.
 
 ### Doc comments
 
