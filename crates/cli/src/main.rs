@@ -1,8 +1,10 @@
 //! Command line tool: merges iPhone Live Photo clips in capture order, and
 //! reports the clips that overlap.
 
+mod report;
+
 use clap::{Arg, ArgAction, Command as ClapCommand};
-use livephoto_merger::{frames, merge, probe, report, timeline};
+use live_photo_merger_core::{frames, merge, probe, timeline};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -60,7 +62,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn cli() -> ClapCommand {
-    ClapCommand::new("livephoto-merger")
+    ClapCommand::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
         .about(
             "Merges iPhone Live Photo video files in capture order and reports clips that overlap",

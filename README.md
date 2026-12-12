@@ -1,4 +1,4 @@
-# livephoto-merger
+# live-photo-merger
 
 Command line tool for iPhone Live Photo video clips (`.MOV`). It does two things:
 
@@ -7,7 +7,7 @@ Command line tool for iPhone Live Photo video clips (`.MOV`). It does two things
 
 ## Requirements
 
-- Rust and Cargo. The tool is tested with Rust 1.88.
+- Rust and Cargo. The tool is tested with Rust 1.100.
 - FFmpeg, with `ffmpeg` and `ffprobe` on `PATH`. The tool stops with an error if they are not found.
 
 ## Build
@@ -16,14 +16,14 @@ Command line tool for iPhone Live Photo video clips (`.MOV`). It does two things
 cargo build --release
 ```
 
-The binary is `target/release/livephoto-merger`. The examples below use `cargo run --release --`, which builds and runs the tool.
+The binary is `target/release/live-photo-merger`. The examples below use `cargo run --release -p live-photo-merger --`, which builds and runs the tool.
 
 ## Use
 
 ### Report only
 
 ```
-cargo run --release -- --input <FOLDER> --report
+cargo run --release -p live-photo-merger -- --input <FOLDER> --report
 ```
 
 This reads all clips in `<FOLDER>` and prints the report. It does not merge.
@@ -31,13 +31,13 @@ This reads all clips in `<FOLDER>` and prints the report. It does not merge.
 To get the report as JSON:
 
 ```
-cargo run --release -- --input <FOLDER> --report --json
+cargo run --release -p live-photo-merger -- --input <FOLDER> --report --json
 ```
 
 ### Merge
 
 ```
-cargo run --release -- --input <FOLDER> --output <FOLDER>
+cargo run --release -p live-photo-merger -- --input <FOLDER> --output <FOLDER>
 ```
 
 This prints the report, then writes `merged_livephotos.mp4` to the output folder. An existing file with that name is replaced. The merge copies the video and audio streams; it does not re-encode.
@@ -55,7 +55,7 @@ This prints the report, then writes `merged_livephotos.mp4` to the output folder
 Progress messages go to stderr. The report goes to stdout, so you can send it to a file:
 
 ```
-cargo run --release -- --input <FOLDER> --report --json > report.json
+cargo run --release -p live-photo-merger -- --input <FOLDER> --report --json > report.json
 ```
 
 ## Report
@@ -92,36 +92,55 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 ## Limits
 
 - The merge joins whole clips. Footage that two clips share is in the merged video two times.
+- The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
 - A file name with an apostrophe (`'`) causes the merge to fail.
 - A report decodes every candidate clip. For about 100 clips this takes 1 to 2 minutes.
 
-## Test files
+## Local folders
 
-Put test clips in `source-files/` and outputs in `output-files/`. Git ignores both folders. Do not commit video files. The clips are personal videos.
+You can keep your clips in `source-files/` and the merged video in `output-files/`, in the repo root. Git ignores both folders. Do not commit videos: they can show people, places and capture times.
 
 ```
-cargo run --release -- --input source-files --output output-files
+cargo run --release -p live-photo-merger -- --input source-files --output output-files
 ```
 
 ## Development
 
-### Layout
+### Project layout
 
-| File | Content |
-|---|---|
-| `src/main.rs` | Command line arguments and the run steps. |
-| `src/lib.rs` | Library root. |
-| `src/probe.rs` | Folder scan and clip metadata from ffprobe. |
-| `src/frames.rs` | Frame decode with ffmpeg, and frame comparison. |
-| `src/timeline.rs` | Candidate pairs, frame match, match strength, groups, merge order. |
-| `src/report.rs` | Text and JSON report. |
-| `src/merge.rs` | Merge with the ffmpeg concat demuxer. |
+The repo is a Cargo workspace:
 
-The logic is in the library, so that other tools can use it. Keep `main.rs` to argument parsing and the run steps.
+```
+Cargo.toml          workspace members, shared dependency versions, lint levels
+crates/
+  core/             live-photo-merger-core: library with all the logic
+    src/probe.rs      folder scan and clip metadata from ffprobe
+    src/frames.rs     frame decode with ffmpeg, and frame comparison
+    src/timeline.rs   candidate pairs, frame match, match strength, groups, merge order
+    src/merge.rs      merge with the ffmpeg concat demuxer
+  cli/              live-photo-merger: the command line tool
+    src/main.rs       arguments and the run steps
+    src/report.rs     text and JSON report
+    tests/            end-to-end tests of the program
+```
+
+Rules:
+
+1. `core` has all the logic. It does not print, and it has no argument parsing or UI code.
+2. A program (such as `cli`) is a thin front end: it reads the input, calls `core`, and shows the results.
+3. Programs depend on `core`. `core` does not depend on a program.
+4. A new program is a new crate in `crates/`. It does not need changes to the other programs.
+5. Dependency versions and lint levels go in the root `Cargo.toml`. The crates use `<name>.workspace = true`.
+6. Test helpers that other crates use go in `core`, behind the `test-utils` feature.
+
+### Naming
+
+- Folder and package names use kebab-case: `live-photo-merger-core`. In Rust code, the crate is `live_photo_merger_core`.
+- Rust code follows the Rust naming rules: snake_case for files, modules and functions, CamelCase for types, SCREAMING_SNAKE_CASE for constants.
 
 ### Checks
 
-Run these before each commit:
+Run these in the repo root before each commit. They cover all crates:
 
 ```
 cargo fmt --check
@@ -129,8 +148,18 @@ cargo clippy --all-targets
 cargo test
 ```
 
-`Cargo.toml` sets the Clippy lint levels: the `pedantic` group is on. Fix a warning, or allow the lint with a reason.
+The Clippy `pedantic` group is on. Fix a warning, or allow the lint with a reason.
+
+### Tests
+
+The tests do not need real clips. The unit tests use made-up data. The end-to-end tests make short clips with ffmpeg, with a known overlap, and run the program on them. They need an ffmpeg build with the `libx264` encoder.
+
+Do not put names, dates or footage from real clips in a test.
 
 ### Doc comments
 
 Use `///` for items and `//!` for modules. Start with a one-line summary, for example "Returns …". Add `# Errors` and `# Panics` sections where they apply. Use `//` only for a reason that the code cannot show.
+
+## License
+
+[MIT](LICENSE)

@@ -46,7 +46,7 @@ pub fn load(path: &Path) -> Result<Vec<Frame>, Box<dyn Error>> {
         return Err(format!("ffmpeg could not decode {}", path.display()).into());
     }
 
-    let chunks = output.stdout.chunks_exact(FRAME_BYTES);
+    let (chunks, _) = output.stdout.as_chunks::<FRAME_BYTES>();
     if chunks.len() != times.len() {
         return Err(format!(
             "{}: ffmpeg decoded {} frames, ffprobe listed {}",
@@ -58,6 +58,7 @@ pub fn load(path: &Path) -> Result<Vec<Frame>, Box<dyn Error>> {
     }
 
     Ok(chunks
+        .iter()
         .zip(times)
         .map(|(pixels, time)| Frame {
             time,

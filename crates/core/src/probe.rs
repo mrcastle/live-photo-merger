@@ -93,8 +93,7 @@ fn find_files(folder: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
 
 fn file_name(path: &Path) -> String {
     path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|n| n.to_string_lossy().into_owned())
 }
 
 /// Reads a clip's metadata with ffprobe.
@@ -153,9 +152,13 @@ fn capture_time(tags: &HashMap<String, String>) -> Option<(DateTime<FixedOffset>
 }
 
 /// Returns a Live Photo clip captured `capture_second` seconds after a fixed
-/// time, for tests in other modules.
-#[cfg(test)]
-pub(crate) fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
+/// time, for tests in this crate and in the crates that use it.
+#[cfg(any(test, feature = "test-utils"))]
+#[allow(
+    clippy::missing_panics_doc,
+    reason = "the base time is a valid constant"
+)]
+pub fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
     let base = DateTime::parse_from_rfc3339("2024-01-01T12:00:00+00:00").unwrap();
     Clip {
         path: PathBuf::from(name),

@@ -1,0 +1,105 @@
+//! Runs the program on clips that ffmpeg generates, so the overlaps are known
+//! and no real videos are needed. Needs ffmpeg with the libx264 encoder.
+
+use live_photo_merger_core::frames;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const FRAMES_PER_CLIP: usize = 90;
+
+/// Generates three clips of 3 s. `first.MOV` and `second.MOV` are cut from the
+/// same video, 2 s apart, so they share 1 s (30 frames). Their capture times
+/// are in the wrong order, as in a burst. `other.MOV` is near in time but
+/// shows a different video.
+fn generate_clips(test_name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+
+    let shared = "testsrc2=size=320x180:rate=30";
+    let other = "mandelbrot=size=320x180:rate=30";
+    generate_clip(&folder.join("first.MOV"), shared, 0, "10:00:01");
+    generate_clip(&folder.join("second.MOV"), shared, 2, "10:00:00");
+    generate_clip(&folder.join("other.MOV"), other, 0, "10:00:05");
+    folder
+}
+
+/// Encodes without loss, so that shared frames stay pixel-identical.
+fn generate_clip(path: &Path, source: &str, start: u32, capture_time: &str) {
+    let cut = format!("{source},trim=start={start}:duration=3,setpts=PTS-STARTPTS");
+    let creationdate = format!("com.apple.quicktime.creationdate=2024-01-01T{capture_time}+0000");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", &cut])
+        .args(["-metadata", &creationdate])
+        .args(["-metadata", "com.apple.quicktime.content.identifier=TEST"])
+        .args(["-movflags", "use_metadata_tags"])
+        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"])
+        .arg(path)
+        .output()
+        .expect("ffmpeg is on PATH");
+    assert_success(&output);
+}
+
+fn run(args: &[&str], input: &Path) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_live-photo-merger"))
+        .arg("--input")
+        .arg(input)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    output
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn pixels(path: &Path) -> Vec<Vec<u8>> {
+    frames::load(path)
+        .unwrap()
+        .into_iter()
+        .map(|frame| frame.pixels)
+        .collect()
+}
+
+#[test]
+fn report_finds_the_known_overlap() {
+    let input = generate_clips("report");
+    let output = run(&["--report", "--json"], &input);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let overlaps = report["overlaps"].as_array().unwrap();
+    assert_eq!(overlaps.len(), 1);
+    assert_eq!(overlaps[0]["a"], "first.MOV");
+    assert_eq!(overlaps[0]["b"], "second.MOV");
+    assert_eq!(overlaps[0]["offset_seconds"], 2.0);
+    assert_eq!(overlaps[0]["overlap_seconds"], 1.0);
+    assert_eq!(overlaps[0]["frames_matched"], 30);
+    assert_eq!(overlaps[0]["strength"], "identical");
+
+    let clips = report["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 3);
+    assert!(clips.iter().all(|clip| clip["live_photo"] == true));
+}
+
+#[test]
+fn merge_joins_whole_clips_in_measured_order() {
+    let input = generate_clips("merge");
+    let output_folder = input.join("output");
+    run(&["--output", output_folder.to_str().unwrap()], &input);
+
+    let merged = pixels(&output_folder.join("merged_livephotos.mp4"));
+    let expected = ["first.MOV", "second.MOV", "other.MOV"].map(|name| pixels(&input.join(name)));
+
+    assert_eq!(merged.len(), 3 * FRAMES_PER_CLIP);
+    assert!(
+        merged == expected.concat(),
+        "frames differ or are out of order"
+    );
+}
