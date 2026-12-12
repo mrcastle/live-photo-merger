@@ -359,10 +359,9 @@ pub fn json(input: &Path, timeline: &Timeline, skipped: &[Skipped]) -> serde_jso
     serde_json::to_string_pretty(&report)
 }
 
-/// Rounds to milliseconds, the precision of the frame offsets.
-/// Rounds seconds to milliseconds, so the JSON has no float noise.
-fn round(seconds: f64) -> f64 {
-    (seconds * 1000.0).round() / 1000.0
+/// Rounds to three decimals, so the JSON has no float noise.
+fn round(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
 }
 
 #[cfg(test)]
