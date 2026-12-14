@@ -5,8 +5,10 @@ mod report;
 
 use clap::{Arg, ArgAction, Command as ClapCommand};
 use live_photo_merger_core::{ffmpeg, frames, merge, probe, timeline};
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -27,7 +29,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (clips, skipped) = probe::probe_folder(input, extension)?;
 
     eprintln!("Comparing frames of clips that are near in time...");
-    let timeline = timeline::build(clips, |clip| frames::load(&clip.path))?;
+    let mut times = HashMap::new();
+    let timeline = timeline::build(clips, |clip| {
+        let frames = frames::load(&clip.path)?;
+        times.insert(clip.path.clone(), frames.iter().map(|f| f.time).collect());
+        Ok(frames)
+    })?;
 
     if matches.get_flag("json") {
         println!("{}", report::json(input, &timeline, &skipped)?);
@@ -44,16 +51,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             .expect("clap requires --output without --report"),
     );
     fs::create_dir_all(output_folder)?;
-    let output_path = output_folder.join("merged_livephotos.mp4");
+    let output_path = output_folder.join(merge::file_name(chrono::Local::now().naive_local()));
 
-    let paths: Vec<&Path> = timeline
-        .merge_order()
-        .into_iter()
-        .map(|i| timeline.clips[i].path.as_path())
-        .collect();
-    eprintln!("Concatenating {} videos...", paths.len());
-    merge::merge_videos(&paths, &output_path)?;
-    eprintln!("Created: {}", output_path.display());
+    // The comparison reads frames only of clips that are near another clip.
+    let times = timeline
+        .clips
+        .iter()
+        .map(|clip| match times.remove(&clip.path) {
+            Some(times) => Ok(times),
+            None => frames::frame_times(&clip.path),
+        })
+        .collect::<Result<Vec<Vec<f64>>, _>>()?;
+    let times: Vec<&[f64]> = times.iter().map(Vec::as_slice).collect();
+    let parts = merge::plan(&timeline, &times, &[]);
+    let mut shown = String::new();
+    let saved = merge::save(&parts, &output_path, |done, total| {
+        let line = format!("Saving the video: {done:.0} of {total:.0} s");
+        if line != shown {
+            eprint!("\r{line}");
+            let _ = std::io::stderr().flush();
+            shown = line;
+        }
+        true
+    })?;
+    assert!(saved, "the save is not cancelled");
+    eprintln!("\nCreated: {}", output_path.display());
 
     Ok(())
 }
@@ -62,7 +84,8 @@ fn cli() -> ClapCommand {
     ClapCommand::new(env!("CARGO_PKG_NAME"))
         .version(env!("CARGO_PKG_VERSION"))
         .about(
-            "Merges iPhone Live Photo video files in capture order and reports clips that overlap",
+            "Merges iPhone Live Photo video files in capture order, without the footage that \
+             repeats, and reports clips that overlap",
         )
         .arg(
             Arg::new("input")
@@ -77,7 +100,7 @@ fn cli() -> ClapCommand {
                 .short('o')
                 .long("output")
                 .value_name("FOLDER")
-                .help("Output folder for merged video files")
+                .help("Folder for the merged video. Its name has the time of the merge.")
                 .required_unless_present("report")
                 .conflicts_with("report"),
         )

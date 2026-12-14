@@ -43,6 +43,17 @@ pub struct PlacedClip {
     pub repeat_end: usize,
     /// Why the place of the clip is doubtful, if it is.
     pub doubt: Option<&'static str>,
+    /// What the user said about a doubtful place.
+    pub answer: Option<Answer>,
+}
+
+/// The user's answer to a check by eye.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// The repeated part is the same footage as the earlier clip.
+    Same,
+    /// The overlap is not real, so the video keeps all of the clip.
+    NotSame,
 }
 
 impl PlacedClip {
@@ -71,19 +82,29 @@ impl PlacedClip {
     pub fn is_doubtful_at(&self, column: usize) -> bool {
         self.doubt.is_some() && self.contains(column) && column < self.repeat_end
     }
+
+    /// Returns the first column that the video has.
+    pub fn new_from(&self) -> usize {
+        if self.answer == Some(Answer::NotSame) {
+            self.first()
+        } else {
+            self.repeat_end
+        }
+    }
 }
 
 /// Returns the moments in merge order. `times` has the frame times of each
-/// clip, by clip index.
-pub fn arrange(timeline: &Timeline, times: &[&[f64]]) -> Vec<Moment> {
+/// clip, by clip index. `first_new` has the index into `times` of the first
+/// frame of each clip that the video has, or `None` if the video has none.
+pub fn arrange(timeline: &Timeline, times: &[&[f64]], first_new: &[Option<usize>]) -> Vec<Moment> {
     let group_index = timeline.group_index();
     let mut moments: Vec<Moment> = Vec::new();
     for clip in timeline.merge_order() {
         let mut moment = match group_index[clip].map(|g| &timeline.groups[g]) {
             // The first clip of a group adds the whole group.
             Some(group) if group.clips[0] != clip => continue,
-            Some(group) => place(timeline, times, &group.clips, &group.starts),
-            None => place(timeline, times, &[clip], &[0.0]),
+            Some(group) => place(timeline, times, first_new, &group.clips, &group.starts),
+            None => place(timeline, times, first_new, &[clip], &[0.0]),
         };
         if let Some(previous) = moments.last() {
             let between = moment.capture_time - previous.capture_time;
@@ -94,7 +115,13 @@ pub fn arrange(timeline: &Timeline, times: &[&[f64]]) -> Vec<Moment> {
     moments
 }
 
-fn place(timeline: &Timeline, times: &[&[f64]], clips: &[usize], starts: &[f64]) -> Moment {
+fn place(
+    timeline: &Timeline,
+    times: &[&[f64]],
+    first_new: &[Option<usize>],
+    clips: &[usize],
+    starts: &[f64],
+) -> Moment {
     let frames: Vec<Vec<f64>> = clips
         .iter()
         .zip(starts)
@@ -103,7 +130,6 @@ fn place(timeline: &Timeline, times: &[&[f64]], clips: &[usize], starts: &[f64])
     let instants = merge_instants(&frames);
 
     let mut row_ends: Vec<usize> = Vec::new();
-    let mut covered = 0;
     let mut placed = Vec::new();
     for (i, (&clip, frames)) in clips.iter().zip(&frames).enumerate() {
         let columns: Vec<usize> = frames
@@ -116,8 +142,11 @@ fn place(timeline: &Timeline, times: &[&[f64]], clips: &[usize], starts: &[f64])
             row: 0,
             repeat_end: 0,
             doubt: doubt(timeline, clip, &clips[..i]),
+            answer: None,
         };
-        clip.repeat_end = covered.clamp(clip.first(), clip.end());
+        clip.repeat_end = first_new[clip.clip]
+            .and_then(|frame| clip.columns.get(frame).copied())
+            .unwrap_or(clip.end());
         clip.row = row_ends
             .iter()
             .position(|&row_end| row_end <= clip.first())
@@ -126,7 +155,6 @@ fn place(timeline: &Timeline, times: &[&[f64]], clips: &[usize], starts: &[f64])
                 row_ends.len() - 1
             });
         row_ends[clip.row] = clip.end();
-        covered = covered.max(clip.end());
         placed.push(clip);
     }
 
@@ -197,6 +225,7 @@ fn doubt(timeline: &Timeline, clip: usize, earlier: &[usize]) -> Option<&'static
 mod tests {
     use super::*;
     use live_photo_merger_core::frames::Frame;
+    use live_photo_merger_core::merge;
     use live_photo_merger_core::probe::test_clip;
     use live_photo_merger_core::timeline::build;
 
@@ -224,7 +253,11 @@ mod tests {
             .map(|clip| find(&clip.name).iter().map(|frame| frame.time).collect())
             .collect();
         let times: Vec<&[f64]> = times.iter().map(Vec::as_slice).collect();
-        arrange(&timeline, &times)
+        let mut first_new = vec![None; times.len()];
+        for part in merge::plan(&timeline, &times, &[]) {
+            first_new[part.clip] = Some(part.first_frame);
+        }
+        arrange(&timeline, &times, &first_new)
     }
 
     #[test]
@@ -283,6 +316,7 @@ mod tests {
             row: 0,
             repeat_end: 2,
             doubt: None,
+            answer: None,
         };
         let frames: Vec<_> = (2..6).map(|column| clip.frame_at(column)).collect();
         assert_eq!(frames, [0, 0, 1, 2]);
@@ -290,12 +324,15 @@ mod tests {
 
     #[test]
     fn one_matching_frame_is_doubtful() {
-        let moments = moments(&[("A", 0, &[10, 20, 30]), ("B", 2, &[30, 40, 50])]);
+        let mut moments = moments(&[("A", 0, &[10, 20, 30]), ("B", 2, &[30, 40, 50])]);
 
-        let b = &moments[0].clips[1];
+        let mut b = moments.remove(0).clips.remove(1);
         assert_eq!(b.doubt, Some("only one frame matches"));
         assert!(b.is_doubtful_at(2));
         assert!(!b.is_doubtful_at(3));
+        assert_eq!(b.new_from(), 3);
+        b.answer = Some(Answer::NotSame);
+        assert_eq!(b.new_from(), 2);
     }
 
     #[test]

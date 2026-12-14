@@ -1,12 +1,15 @@
 //! The app window: what is open, and which screen to show.
 
 use crate::loader::{self, Message};
+use crate::saver;
 use crate::timeline_view::TimelineView;
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Context, FontId, Frame, Layout, Margin,
     Panel, ProgressBar, RichText, Stroke, Ui,
 };
+use live_photo_merger_core::merge;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -17,7 +20,15 @@ pub struct App {
     /// go back to it.
     open: Option<(PathBuf, TimelineView)>,
     scan: Option<Scan>,
-    error: Option<String>,
+    saving: Option<Saving>,
+    saved: Option<Saved>,
+    error: Option<Problem>,
+}
+
+/// Something that failed, to show the user.
+struct Problem {
+    title: &'static str,
+    reason: String,
 }
 
 struct Scan {
@@ -28,12 +39,36 @@ struct Scan {
     total: usize,
 }
 
+struct Saving {
+    output: PathBuf,
+    saver: saver::Saver,
+    started: Instant,
+    /// Seconds of video saved.
+    done: f64,
+    /// Seconds of video in all.
+    total: f64,
+    /// Checks that the user did not answer.
+    unanswered: usize,
+    /// Clips in the folder.
+    clips: usize,
+}
+
+struct Saved {
+    output: PathBuf,
+    seconds: f64,
+    clips: usize,
+}
+
 /// What the user asked for in this frame.
 enum Action {
     ChooseFolder,
     Scan(PathBuf),
     Cancel,
     CloseError,
+    Save,
+    CancelSave,
+    ShowInFolder(PathBuf),
+    CloseSaved,
 }
 
 impl App {
@@ -50,6 +85,8 @@ impl App {
         let mut app = Self {
             open: None,
             scan: None,
+            saving: None,
+            saved: None,
             error: None,
         };
         if let Some(folder) = folder {
@@ -90,10 +127,80 @@ impl App {
             }
             Some(Err(reason)) => {
                 self.scan = None;
-                self.error = Some(reason);
+                self.error = Some(Problem {
+                    title: "Could not open the folder",
+                    reason,
+                });
             }
             None => {}
         }
+    }
+
+    fn receive_save(&mut self) {
+        let Some(saving) = &mut self.saving else {
+            return;
+        };
+        let mut result = None;
+        for message in saving.saver.messages.try_iter() {
+            match message {
+                saver::Message::Progress { done, total } => {
+                    (saving.done, saving.total) = (done, total);
+                }
+                saver::Message::Saved => result = Some(Ok(())),
+                saver::Message::Failed(reason) => result = Some(Err(reason)),
+            }
+        }
+        match result {
+            Some(Ok(())) => {
+                self.saved = self.saving.take().map(|saving| Saved {
+                    output: saving.output,
+                    seconds: saving.total,
+                    clips: saving.clips,
+                });
+            }
+            Some(Err(reason)) => {
+                self.saving = None;
+                self.error = Some(Problem {
+                    title: "Could not save the video",
+                    reason,
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Asks where to save the video, and starts the save.
+    fn save(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        let Some((folder, view)) = &self.open else {
+            return;
+        };
+        let name = merge::file_name(chrono::Local::now().naive_local());
+        let mut dialog = rfd::FileDialog::new()
+            .set_parent(frame)
+            .set_title("Save video")
+            .set_file_name(name)
+            .add_filter("MP4 video", &["mp4"]);
+        if let Some(parent) = folder.parent() {
+            dialog = dialog.set_directory(parent);
+        }
+        let Some(mut output) = dialog.save_file() else {
+            return;
+        };
+        let is_mp4 = output
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+        if !is_mp4 {
+            output.as_mut_os_string().push(".mp4");
+        }
+        self.saving = Some(Saving {
+            saver: saver::start(ctx.clone(), view.video(), output.clone()),
+            output,
+            started: Instant::now(),
+            done: 0.0,
+            total: 0.0,
+            unanswered: view.unanswered(),
+            clips: view.clip_count(),
+        });
     }
 
     fn act(&mut self, ctx: &Context, frame: &eframe::Frame, action: Action) {
@@ -112,19 +219,34 @@ impl App {
             Action::Scan(folder) => self.scan(ctx, folder),
             Action::Cancel => self.scan = None,
             Action::CloseError => self.error = None,
+            Action::Save => self.save(ctx, frame),
+            Action::CancelSave => self.saving = None,
+            Action::ShowInFolder(path) => show_in_folder(&path),
+            Action::CloseSaved => self.saved = None,
         }
     }
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        if let Some(saving) = self.saving.take() {
+            saving.saver.stop();
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.receive_save();
 
         let mut action = if let Some(scan) = &self.scan {
             show_scan(ui, scan)
-        } else if let Some(reason) = &self.error {
-            show_error(ui, reason, self.open.is_some())
+        } else if let Some(saving) = &self.saving {
+            show_saving(ui, saving)
+        } else if let Some(saved) = &self.saved {
+            show_saved(ui, saved)
+        } else if let Some(problem) = &self.error {
+            show_error(ui, problem, self.open.is_some())
         } else if let Some((folder, view)) = &mut self.open {
             show_timeline(ui, folder, view)
         } else {
@@ -135,7 +257,7 @@ impl eframe::App for App {
             show_drop_hint(ui);
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(folder) = dropped {
+        if let Some(folder) = dropped.filter(|_| self.saving.is_none()) {
             action = Some(Action::Scan(folder));
         }
         if let Some(action) = action {
@@ -207,19 +329,143 @@ fn progress_text(done: usize, total: usize, elapsed: Duration) -> String {
         return count;
     }
     let left = elapsed.as_secs_f64() / done as f64 * (total - done) as f64;
-    if left < 90.0 {
-        format!("{count}, about {:.0} s left", left.ceil())
+    format!("{count}, {}", time_left(left))
+}
+
+fn time_left(seconds: f64) -> String {
+    if seconds < 90.0 {
+        format!("about {:.0} s left", seconds.ceil())
     } else {
-        format!("{count}, about {:.0} min left", (left / 60.0).ceil())
+        format!("about {:.0} min left", (seconds / 60.0).ceil())
     }
 }
 
-fn show_error(ui: &mut Ui, reason: &str, can_go_back: bool) -> Option<Action> {
+fn show_saving(ui: &mut Ui, saving: &Saving) -> Option<Action> {
+    let mut action = None;
+    centered(ui, 190.0, |ui| {
+        ui.label(title("Saving the video"));
+        ui.add_space(12.0);
+        let fraction = (saving.done / saving.total.max(0.001)) as f32;
+        ui.add(
+            ProgressBar::new(fraction)
+                .desired_width(460.0)
+                .desired_height(10.0)
+                .fill(ACCENT),
+        );
+        ui.add_space(6.0);
+        ui.label(save_text(
+            saving.done,
+            saving.total,
+            saving.started.elapsed(),
+        ));
+        if saving.unanswered > 0 {
+            ui.add_space(6.0);
+            ui.label(unanswered_text(saving.unanswered));
+        }
+        ui.add_space(12.0);
+        if ui.button("Cancel").clicked() {
+            action = Some(Action::CancelSave);
+        }
+    });
+    ui.ctx().request_repaint_after(Duration::from_millis(500));
+    action
+}
+
+fn save_text(done: f64, total: f64, elapsed: Duration) -> String {
+    if total <= 0.0 {
+        return "Getting ready".into();
+    }
+    if done >= total {
+        return "Finishing the video".into();
+    }
+    let count = format!("{} of {} of video saved", minutes(done), minutes(total));
+    // Earlier estimates are too far off to show.
+    if done < total / 10.0 {
+        return count;
+    }
+    let left = elapsed.as_secs_f64() / done * (total - done);
+    format!("{count}, {}", time_left(left))
+}
+
+fn unanswered_text(count: usize) -> String {
+    if count == 1 {
+        "1 overlap was not checked. The video uses the app's guess for it.".into()
+    } else {
+        format!("{count} overlaps were not checked. The video uses the app's guess for them.")
+    }
+}
+
+/// Formats seconds as minutes and seconds, to the nearest second, for
+/// example `1:05`.
+fn minutes(seconds: f64) -> String {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a video is shorter than many years"
+    )]
+    let seconds = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn show_saved(ui: &mut Ui, saved: &Saved) -> Option<Action> {
+    let mut action = None;
+    centered(ui, 160.0, |ui| {
+        ui.label(title("Video saved"));
+        ui.add_space(8.0);
+        ui.label(RichText::new(saved.output.display().to_string()).monospace());
+        ui.add_space(6.0);
+        ui.label(format!(
+            "{} of video from {} clips. Repeated footage is left out.",
+            minutes(saved.seconds),
+            saved.clips
+        ));
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            // Centers the two buttons in the column.
+            let width = 150.0 + 170.0 + ui.spacing().item_spacing.x;
+            ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+            if ui
+                .add(primary_button("Show in folder").min_size(egui::vec2(150.0, 0.0)))
+                .clicked()
+            {
+                action = Some(Action::ShowInFolder(saved.output.clone()));
+            }
+            let back = Button::new("Back to the timeline").min_size(egui::vec2(170.0, 0.0));
+            if ui.add(back).clicked() {
+                action = Some(Action::CloseSaved);
+            }
+        });
+    });
+    action
+}
+
+/// Opens the file manager at the file.
+fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(folder) = path.parent() {
+            let _ = Command::new("xdg-open").arg(folder).spawn();
+        }
+    }
+}
+
+fn show_error(ui: &mut Ui, problem: &Problem, can_go_back: bool) -> Option<Action> {
     let mut action = None;
     centered(ui, 140.0, |ui| {
-        ui.label(title("Could not open the folder"));
+        ui.label(title(problem.title));
         ui.add_space(8.0);
-        ui.label(reason);
+        ui.label(&problem.reason);
         ui.add_space(16.0);
         if ui.add(primary_button("Open folder…")).clicked() {
             action = Some(Action::ChooseFolder);
@@ -247,6 +493,9 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
                 }
                 if ui.button("Open folder…").clicked() {
                     action = Some(Action::ChooseFolder);
+                }
+                if ui.add(primary_button("Save video…")).clicked() {
+                    action = Some(Action::Save);
                 }
                 ui.add_space(12.0);
                 view.show_check_buttons(ui);
@@ -305,5 +554,17 @@ mod tests {
         assert_eq!(text(20, 80, 10), "20 of 80 clips read, about 30 s left");
         assert_eq!(text(20, 800, 10), "20 of 800 clips read, about 7 min left");
         assert_eq!(text(80, 80, 40), "Comparing frames");
+    }
+
+    #[test]
+    fn save_text_gives_the_time_left_after_a_tenth() {
+        let text = |done, total, seconds| save_text(done, total, Duration::from_secs(seconds));
+        assert_eq!(text(0.0, 0.0, 0), "Getting ready");
+        assert_eq!(text(5.0, 70.0, 1), "0:05 of 1:10 of video saved");
+        assert_eq!(
+            text(35.0, 70.0, 10),
+            "0:35 of 1:10 of video saved, about 10 s left"
+        );
+        assert_eq!(text(70.0, 70.0, 20), "Finishing the video");
     }
 }

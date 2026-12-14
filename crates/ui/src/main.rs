@@ -7,6 +7,7 @@
 mod app;
 mod loader;
 mod moments;
+mod saver;
 mod stills;
 mod timeline_view;
 

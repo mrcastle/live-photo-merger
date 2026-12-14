@@ -30,6 +30,8 @@ pub struct Library {
     pub timeline: Timeline,
     /// By clip index.
     pub strips: Vec<Strip>,
+    /// Time of every frame of each clip, by clip index.
+    pub times: Vec<Vec<f64>>,
     pub skipped: Vec<Skipped>,
 }
 
@@ -146,6 +148,10 @@ fn read(
     if clips.is_empty() {
         return Err("None of the .mov files in this folder could be read.".into());
     }
+    let mut times: HashMap<PathBuf, Vec<f64>> = frames
+        .iter()
+        .map(|(path, frames)| (path.clone(), frames.iter().map(|f| f.time).collect()))
+        .collect();
 
     // The comparison asks for the frames of each clip when it needs them, so
     // this is where it can stop.
@@ -166,9 +172,15 @@ fn read(
         .iter()
         .map(|clip| strips.remove(&clip.path).expect("every clip has a strip"))
         .collect();
+    let times = timeline
+        .clips
+        .iter()
+        .map(|clip| times.remove(&clip.path).expect("every clip has frames"))
+        .collect();
     Ok(Some(Library {
         timeline,
         strips,
+        times,
         skipped,
     }))
 }
