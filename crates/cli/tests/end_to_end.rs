@@ -107,7 +107,30 @@ fn merge_joins_whole_clips_in_measured_order() {
 #[test]
 fn film_strip_holds_every_frame_at_its_time() {
     let input = generate_clips("film_strip");
-    let clip = probe::probe_clip(&input.join("first.MOV")).unwrap();
+    // The frame times of a clip can start after 0.
+    let offset = input.join("offset.MOV");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(input.join("first.MOV"))
+        .args([
+            "-c",
+            "copy",
+            "-map_metadata",
+            "0",
+            "-movflags",
+            "use_metadata_tags",
+        ])
+        .args(["-output_ts_offset", "0.5"])
+        .arg(&offset)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    check_film_strip(&input.join("first.MOV"));
+    check_film_strip(&offset);
+}
+
+fn check_film_strip(path: &Path) {
+    let clip = probe::probe_clip(path).unwrap();
     let (decoded, strip) = frames::load_with_film_strip(&clip, 18).unwrap();
     let decoded: Vec<_> = decoded.into_iter().map(|frame| frame.pixels).collect();
     assert!(decoded == pixels(&clip.path), "the frames differ");

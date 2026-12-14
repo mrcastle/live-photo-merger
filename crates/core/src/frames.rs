@@ -91,6 +91,9 @@ fn grey_filter() -> String {
 }
 
 fn to_frames(path: &Path, times: &[f64], pixels: &[u8]) -> Result<Vec<Frame>, Box<dyn Error>> {
+    if times.is_empty() {
+        return Err(format!("{} has no video frames", path.display()).into());
+    }
     let (chunks, _) = pixels.as_chunks::<FRAME_BYTES>();
     if chunks.len() != times.len() {
         return Err(format!(

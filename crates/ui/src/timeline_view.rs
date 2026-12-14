@@ -286,9 +286,14 @@ impl TimelineView {
     /// timeline.
     fn place_at(&self, x: f32) -> Place {
         let edges = self.edges();
-        let moment = edges[..self.moments.len()]
-            .partition_point(|&edge| edge - SHORT_GAP / 2.0 <= x)
-            .saturating_sub(1);
+        // The boundary between two moments is in the middle of the gap.
+        let moment = (1..self.moments.len())
+            .take_while(|&i| {
+                let previous = &self.moments[i - 1];
+                let end = edges[i - 1] + self.width_of(previous).max(MIN_MOMENT_WIDTH);
+                f32::midpoint(end, edges[i]) <= x
+            })
+            .count();
         let columns = ((x - edges[moment]) / self.column_width).max(0.0);
         #[allow(clippy::cast_sign_loss, reason = "the value is not negative")]
         let column = (columns as usize).min(self.moments[moment].instants.len() - 1);
@@ -598,10 +603,11 @@ impl TimelineView {
 
         let area = ui.available_rect_before_wrap();
         let (name_height, scroll_bar_height, caption_height) = (20.0, 14.0, 24.0);
-        // The height does not depend on the number of pictures, so the middle
-        // one keeps its size.
+        // The height does not depend on the other pictures, so the middle one
+        // keeps its size. It is as large as fits.
+        let middle_aspect = shown.first().map_or(1.0, |c| self.strips[c.clip].aspect());
         let height = area.height() - name_height - scroll_bar_height - caption_height;
-        let height = height.max(20.0);
+        let height = height.min(area.width() / middle_aspect).max(20.0);
         let widths: Vec<f32> = shown
             .iter()
             .map(|clip| self.strips[clip.clip].aspect() * height)
@@ -642,8 +648,8 @@ impl TimelineView {
                     format!(
                         "{}   frame {} of {}",
                         self.clips[clip.clip].name,
-                        still(clip).frame + 1,
-                        strip.times.len()
+                        still(clip).frame * strip.step + 1,
+                        strip.frame_count
                     ),
                     FontId::proportional(12.0),
                     SOFT_TEXT,

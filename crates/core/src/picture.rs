@@ -21,12 +21,18 @@ pub struct FilmStrip {
     pub rows: usize,
     /// Time of each frame, in seconds from the start of the clip.
     pub times: Vec<f64>,
+    /// The strip has every `step`th frame of the clip.
+    pub step: usize,
+    /// Number of frames in the clip.
+    pub frame_count: usize,
 }
 
 impl FilmStrip {
     /// Number of frames in each row.
     pub const COLUMNS: usize = 16;
-    /// Keeps a page below the size limit of GPU textures.
+    /// eframe's renderer always supports textures of 8192 pixels on each side.
+    /// With at most 16 frames each way, a page stays in that limit while a
+    /// frame is at most 512 pixels on each side.
     const MAX_ROWS: usize = 16;
     /// Limits the memory for a long video. A Live Photo has fewer than 100.
     const MAX_FRAMES: usize = 2048;
@@ -42,12 +48,9 @@ impl FilmStrip {
     /// Reads the pages that ffmpeg writes. `times` has all frames of the clip.
     /// Returns `None` if the pages are not complete.
     pub(crate) fn from_ppm(times: &[f64], mut ppm: &[u8]) -> Option<Self> {
-        let rows = Self::rows(times.len());
-        let times: Vec<f64> = times
-            .iter()
-            .copied()
-            .step_by(Self::step(times.len()))
-            .collect();
+        let (frame_count, step) = (times.len(), Self::step(times.len()));
+        let rows = Self::rows(frame_count);
+        let times: Vec<f64> = times.iter().copied().step_by(step).collect();
         let mut pages = Vec::new();
         while !ppm.is_empty() {
             let (page, rest) = parse_ppm(ppm)?;
@@ -55,7 +58,13 @@ impl FilmStrip {
             ppm = rest;
         }
         let complete = pages.len() == times.len().div_ceil(Self::COLUMNS * rows);
-        complete.then_some(Self { pages, rows, times })
+        complete.then_some(Self {
+            pages,
+            rows,
+            times,
+            step,
+            frame_count,
+        })
     }
 
     /// The strip has every frame, unless the clip is longer than the limit.
@@ -78,12 +87,14 @@ impl FilmStrip {
 /// Returns an error if ffmpeg fails, or if no frame starts at `time` or later.
 pub fn still(clip: &Clip, time: f64, height: usize) -> Result<Picture, Box<dyn Error>> {
     // ffmpeg gives the first frame that does not start before the seek time.
+    // The frame times include the start time of the clip, so the seek uses
+    // timestamps, not time from the start.
     // The margin prevents a rounding error from skipping the frame.
     const MARGIN: f64 = 0.002;
     let seek = format!("{:.6}", (time - MARGIN).max(0.0));
     let scale = format!("scale=-2:{height}");
     let output = ffmpeg::command("ffmpeg")
-        .args(["-v", "quiet", "-ss", &seek, "-i"])
+        .args(["-v", "quiet", "-seek_timestamp", "1", "-ss", &seek, "-i"])
         .arg(&clip.path)
         .args(["-vf", &scale, "-frames:v", "1"])
         .args(["-f", "image2pipe", "-c:v", "ppm", "pipe:1"])
@@ -146,6 +157,7 @@ mod tests {
         let times: Vec<f64> = (0..5000).map(f64::from).collect();
         let strip = FilmStrip::from_ppm(&times, &PPM.repeat(7)).unwrap();
         assert_eq!(strip.times[..3], [0.0, 3.0, 6.0]);
+        assert_eq!((strip.step, strip.frame_count), (3, 5000));
         assert!(FilmStrip::filter(5000, 120).contains("mod(n\\,3)"));
     }
 }

@@ -39,6 +39,10 @@ pub struct Strip {
     rows: usize,
     /// Time of each frame, in seconds from the start of the clip.
     pub times: Vec<f64>,
+    /// The strip has every `step`th frame of the clip.
+    pub step: usize,
+    /// Number of frames in the clip.
+    pub frame_count: usize,
 }
 
 impl Strip {
@@ -48,6 +52,8 @@ impl Strip {
             pages: pages.map(|page| texture(ctx, name, page)).collect(),
             rows: strip.rows,
             times: strip.times,
+            step: strip.step,
+            frame_count: strip.frame_count,
         }
     }
 
@@ -141,10 +147,20 @@ fn read(
         return Err("None of the .mov files in this folder could be read.".into());
     }
 
+    // The comparison asks for the frames of each clip when it needs them, so
+    // this is where it can stop.
+    let mut cancelled = false;
     let timeline = timeline::build(clips, |clip| {
+        if !progress(total, total) {
+            cancelled = true;
+            return Err("cancelled".into());
+        }
         Ok(frames.remove(&clip.path).expect("every clip has frames"))
-    })
-    .map_err(|e| e.to_string())?;
+    });
+    if cancelled {
+        return Ok(None);
+    }
+    let timeline = timeline.map_err(|e| e.to_string())?;
     let strips = timeline
         .clips
         .iter()

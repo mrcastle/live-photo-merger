@@ -46,7 +46,6 @@ pub struct PlacedClip {
 }
 
 impl PlacedClip {
-    /// Returns the first column.
     pub fn first(&self) -> usize {
         self.columns[0]
     }
