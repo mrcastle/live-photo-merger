@@ -1,7 +1,7 @@
 //! Runs the program on clips that ffmpeg generates, so the overlaps are known
 //! and no real videos are needed. Needs ffmpeg with the libx264 encoder.
 
-use live_photo_merger_core::frames;
+use live_photo_merger_core::{frames, picture, probe};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -102,4 +102,27 @@ fn merge_joins_whole_clips_in_measured_order() {
         merged == expected.concat(),
         "frames differ or are out of order"
     );
+}
+
+#[test]
+fn film_strip_holds_every_frame_at_its_time() {
+    let input = generate_clips("film_strip");
+    let clip = probe::probe_clip(&input.join("first.MOV")).unwrap();
+    let (decoded, strip) = frames::load_with_film_strip(&clip, 18).unwrap();
+    let decoded: Vec<_> = decoded.into_iter().map(|frame| frame.pixels).collect();
+    assert!(decoded == pixels(&clip.path), "the frames differ");
+    assert_eq!(strip.times.len(), FRAMES_PER_CLIP);
+
+    // The clips are 320x180, so each 18 pixel high frame is 32 wide.
+    let page = &strip.pages[0];
+    assert_eq!((page.width, page.height), (32 * 16, 18 * 6));
+    for frame in [0, 1, 17, 45, FRAMES_PER_CLIP - 1] {
+        let (left, top) = (frame % 16 * 32, frame / 16 * 18);
+        let cell: Vec<u8> = (top..top + 18)
+            .flat_map(|y| &page.rgb[(y * page.width + left) * 3..][..32 * 3])
+            .copied()
+            .collect();
+        let still = picture::still(&clip, strip.times[frame], 18).unwrap();
+        assert!(cell == still.rgb, "frame {frame} differs from its still");
+    }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "live-photo-merger-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+live-photo-merger-core.workspace = true
+chrono.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+
+[dev-dependencies]
+live-photo-merger-core = { workspace = true, features = ["test-utils"] }
+
+[lints]
+workspace = true

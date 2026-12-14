@@ -4,11 +4,10 @@
 mod report;
 
 use clap::{Arg, ArgAction, Command as ClapCommand};
-use live_photo_merger_core::{frames, merge, probe, timeline};
+use live_photo_merger_core::{ffmpeg, frames, merge, probe, timeline};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let matches = cli().get_matches();
@@ -21,9 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .get_one::<String>("extension")
         .expect("clap sets a default");
 
-    for tool in ["ffprobe", "ffmpeg"] {
-        require_tool(tool)?;
-    }
+    ffmpeg::check_installed()?;
 
     // Progress goes to stderr so that stdout holds only the report.
     eprintln!("Reading clips...");
@@ -105,13 +102,4 @@ fn cli() -> ClapCommand {
                 .requires("report")
                 .action(ArgAction::SetTrue),
         )
-}
-
-fn require_tool(name: &str) -> Result<(), String> {
-    match Command::new(name).arg("-version").output() {
-        Ok(output) if output.status.success() => Ok(()),
-        _ => Err(format!(
-            "{name} not found. Install FFmpeg and add it to PATH."
-        )),
-    }
 }

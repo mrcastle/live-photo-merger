@@ -1,10 +1,10 @@
 //! Joins clips into one video with ffmpeg.
 
+use crate::ffmpeg;
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 /// Joins the clips in the given order into one video at `output_path`,
 /// without re-encoding.
@@ -32,7 +32,7 @@ pub fn merge_videos(paths: &[&Path], output_path: &Path) -> Result<(), Box<dyn E
     }
     fs::write(&temp_list_path, file_list)?;
 
-    let output = Command::new("ffmpeg")
+    let output = ffmpeg::command("ffmpeg")
         .args(["-f", "concat", "-safe", "0", "-i"])
         .arg(&temp_list_path)
         .args(["-c", "copy", "-y"])
