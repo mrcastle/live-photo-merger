@@ -80,7 +80,8 @@ pub struct Group {
     pub starts: Vec<f64>,
     /// Seconds from the start of the group to the end of its last clip.
     pub span: f64,
-    /// Seconds of footage that the merge repeats, because it joins whole clips.
+    /// Seconds of footage that more than one clip shows. The merge leaves the
+    /// repeats out.
     pub repeated: f64,
 }
 

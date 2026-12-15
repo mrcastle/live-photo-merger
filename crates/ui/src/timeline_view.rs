@@ -2,15 +2,17 @@
 //! preview of the frames at the playhead.
 
 use crate::loader::{Library, Strip};
-use crate::moments::{self, Moment, PlacedClip};
+use crate::moments::{self, Answer, Moment, PlacedClip};
 use crate::stills::{Still, Stills};
 use eframe::egui::scroll_area::{DragScroll, ScrollSource};
 use eframe::egui::{
-    pos2, vec2, Align, Align2, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Key,
-    Layout, Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape,
+    pos2, vec2, Align, Align2, Button, CentralPanel, Color32, Context, CursorIcon, FontId, Frame,
+    Key, Layout, Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape,
     Slider, Stroke, StrokeKind, Ui, Vec2,
 };
-use live_photo_merger_core::probe::{Clip, Skipped};
+use live_photo_merger_core::merge::{self, Part};
+use live_photo_merger_core::probe::Skipped;
+use live_photo_merger_core::timeline::Timeline;
 
 const BACKGROUND: Color32 = Color32::from_rgb(23, 25, 28);
 const NAME_BACKGROUND: Color32 = Color32::from_rgb(43, 48, 54);
@@ -18,6 +20,7 @@ const TEXT: Color32 = Color32::from_rgb(232, 234, 237);
 const SOFT_TEXT: Color32 = Color32::from_rgb(169, 176, 184);
 const OVERVIEW_CLIP: Color32 = Color32::from_rgb(79, 127, 155);
 const CHECK: Color32 = Color32::from_rgb(240, 170, 60);
+const CHECKED: Color32 = Color32::from_rgb(138, 146, 155);
 /// Covers repeated footage, so that new footage stands out.
 const DIM: Color32 = Color32::from_black_alpha(120);
 
@@ -41,13 +44,15 @@ const MIN_COLUMN_WIDTH: f32 = 1.5;
 const FIRST_COLUMN_WIDTH: f32 = 14.0;
 
 pub struct TimelineView {
-    clips: Vec<Clip>,
+    timeline: Timeline,
+    /// Time of every frame of each clip, by clip index.
+    times: Vec<Vec<f64>>,
     strips: Vec<Strip>,
     skipped: Vec<Skipped>,
     moments: Vec<Moment>,
     stills: Stills,
     /// The places to check by eye.
-    checks: Vec<Place>,
+    checks: Vec<Check>,
     current_check: Option<usize>,
     playhead: Place,
     column_width: f32,
@@ -70,25 +75,42 @@ struct Place {
     column: usize,
 }
 
+/// A clip whose place the user can check by eye.
+#[derive(Debug, Clone, Copy)]
+struct Check {
+    /// The middle of the doubtful part.
+    place: Place,
+    /// Index into the clips of the moment.
+    clip: usize,
+}
+
 impl TimelineView {
     pub fn new(ctx: &Context, library: Library) -> Self {
         let times: Vec<&[f64]> = library.strips.iter().map(|s| s.times.as_slice()).collect();
-        let moments = moments::arrange(&library.timeline, &times);
+        let all_times: Vec<&[f64]> = library.times.iter().map(Vec::as_slice).collect();
+        let parts = merge::plan(&library.timeline, &all_times, &[]);
+        let first_new = first_new(&parts, &library.strips);
+        let moments = moments::arrange(&library.timeline, &times, &first_new);
         let times = times.into_iter().map(<[f64]>::to_vec);
         let stills = library.timeline.clips.iter().cloned().zip(times).collect();
         let aspects = library.strips.iter().map(Strip::aspect);
         let max_aspect = aspects.fold(0.0, f32::max);
         let checks = moments.iter().enumerate().flat_map(|(moment, m)| {
-            let doubtful = m.clips.iter().filter(|clip| clip.doubt.is_some());
-            doubtful.map(move |clip| Place {
-                moment,
-                column: usize::midpoint(clip.first(), clip.repeat_end),
+            let doubtful = m.clips.iter().enumerate();
+            let doubtful = doubtful.filter(|(_, clip)| clip.doubt.is_some());
+            doubtful.map(move |(index, clip)| Check {
+                place: Place {
+                    moment,
+                    column: usize::midpoint(clip.first(), clip.repeat_end),
+                },
+                clip: index,
             })
         });
         Self {
             checks: checks.collect(),
             stills: Stills::new(ctx.clone(), stills),
-            clips: library.timeline.clips,
+            timeline: library.timeline,
+            times: library.times,
             strips: library.strips,
             skipped: library.skipped,
             moments,
@@ -110,7 +132,7 @@ impl TimelineView {
         let overlapping = self.moments.iter().filter(|m| m.clips.len() > 1).count();
         ui.label(format!(
             "{}, {} with overlaps",
-            count(self.clips.len(), "clip"),
+            count(self.timeline.clips.len(), "clip"),
             count(overlapping, "moment"),
         ));
         if !self.skipped.is_empty() {
@@ -121,6 +143,33 @@ impl TimelineView {
                 }
             });
         }
+    }
+
+    /// Returns the number of clips in the folder.
+    pub fn clip_count(&self) -> usize {
+        self.timeline.clips.len()
+    }
+
+    /// Returns the parts of the video, with the user's answers.
+    pub fn video(&self) -> Vec<Part> {
+        let times: Vec<&[f64]> = self.times.iter().map(Vec::as_slice).collect();
+        let keep_whole: Vec<usize> = self
+            .moments
+            .iter()
+            .flat_map(|moment| &moment.clips)
+            .filter(|clip| clip.answer == Some(Answer::NotSame))
+            .map(|clip| clip.clip)
+            .collect();
+        merge::plan(&self.timeline, &times, &keep_whole)
+    }
+
+    /// Returns the number of checks that the user has not answered.
+    pub fn unanswered(&self) -> usize {
+        let answer = |check: &&Check| self.moments[check.place.moment].clips[check.clip].answer;
+        self.checks
+            .iter()
+            .filter(|check| answer(check).is_none())
+            .count()
     }
 
     /// Adds the buttons from right to left.
@@ -138,14 +187,18 @@ impl TimelineView {
                 current => (current.unwrap_or(0) + total - 1) % total,
             };
             self.current_check = Some(i);
-            self.playhead = self.checks[i];
+            self.playhead = self.checks[i].place;
             self.scroll_to_playhead = true;
         }
-        let text = match self.current_check {
-            Some(i) => format!("Check {} of {total}", i + 1),
-            None => format!("{total} to check"),
+        let at = match self.current_check {
+            Some(i) => format!("Check {} of {total}, ", i + 1),
+            None => String::new(),
         };
-        ui.colored_label(CHECK, text)
+        let (text, color) = match self.unanswered() {
+            0 => (format!("{at}all checked"), SOFT_TEXT),
+            open => (format!("{at}{open} not checked"), CHECK),
+        };
+        ui.colored_label(color, text)
             .on_hover_text("Overlaps that the app is not sure about");
     }
 
@@ -190,6 +243,7 @@ impl TimelineView {
             key(ui, repeat, repeat, "Repeat of an earlier clip");
             if !self.checks.is_empty() {
                 key(ui, Color32::TRANSPARENT, CHECK, "Check by eye");
+                key(ui, Color32::TRANSPARENT, CHECKED, "Checked");
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -517,7 +571,7 @@ impl TimelineView {
             // The name stays in view while a part of the clip is in view.
             pos2(visible.min + 5.0, with_name.top() + 2.0),
             Align2::LEFT_TOP,
-            &self.clips[clip.clip].name,
+            &self.timeline.clips[clip.clip].name,
             FontId::proportional(12.0),
             TEXT,
         );
@@ -544,12 +598,13 @@ impl TimelineView {
             painter.image(texture, place, part, Color32::WHITE);
         }
 
-        if clip.repeat_end > clip.first() {
-            let repeat = pictures.with_max_x(x(clip.repeat_end));
-            painter.rect_filled(repeat, 0.0, DIM);
-            if clip.doubt.is_some() {
-                painter.rect_stroke(repeat, 0.0, Stroke::new(2.0, CHECK), StrokeKind::Inside);
-            }
+        if clip.new_from > clip.first() {
+            painter.rect_filled(pictures.with_max_x(x(clip.new_from)), 0.0, DIM);
+        }
+        if clip.doubt.is_some() && clip.repeat_end > clip.first() {
+            let doubtful = pictures.with_max_x(x(clip.repeat_end));
+            let stroke = Stroke::new(2.0, check_color(clip));
+            painter.rect_stroke(doubtful, 0.0, stroke, StrokeKind::Inside);
         }
         // Separates clips that follow each other in one row.
         let separator = Stroke::new(2.0, BACKGROUND);
@@ -574,8 +629,8 @@ impl TimelineView {
                 let columns = clip.end() - clip.first();
                 let width = columns as f32 * self.column_width * ratio;
                 let size = vec2((width - 1.0).max(1.5), (row_height - 1.0).min(8.0));
-                let doubtful = clip.doubt.is_some();
-                let color = if doubtful { CHECK } else { OVERVIEW_CLIP };
+                let unanswered = clip.doubt.is_some() && clip.answer.is_none();
+                let color = if unanswered { CHECK } else { OVERVIEW_CLIP };
                 let bar = Rect::from_min_size(area.min + vec2(x, y), size);
                 painter.rect_filled(bar, 1.0, color);
             }
@@ -591,8 +646,11 @@ impl TimelineView {
     }
 
     fn show_preview(&mut self, ui: &mut Ui) {
-        let Place { moment, column } = self.playhead;
-        let moment = &self.moments[moment];
+        let Place {
+            moment: index,
+            column,
+        } = self.playhead;
+        let moment = &self.moments[index];
         let clips = moment.clips.iter();
         let shown: Vec<&PlacedClip> = clips.filter(|clip| clip.contains(column)).collect();
         let still = |clip: &PlacedClip| Still {
@@ -601,12 +659,15 @@ impl TimelineView {
         };
         self.stills.want(shown.iter().map(|c| still(c)).collect());
 
+        let doubtful = moment.clips.iter().position(|c| c.is_doubtful_at(column));
         let area = ui.available_rect_before_wrap();
         let (name_height, scroll_bar_height, caption_height) = (20.0, 14.0, 24.0);
+        let answer_height = if doubtful.is_some() { 40.0 } else { 0.0 };
         // The height does not depend on the other pictures, so the middle one
         // keeps its size. It is as large as fits.
         let middle_aspect = shown.first().map_or(1.0, |c| self.strips[c.clip].aspect());
-        let height = area.height() - name_height - scroll_bar_height - caption_height;
+        let height =
+            area.height() - name_height - scroll_bar_height - caption_height - answer_height;
         let height = height.min(area.width() / middle_aspect).max(20.0);
         let widths: Vec<f32> = shown
             .iter()
@@ -640,14 +701,15 @@ impl TimelineView {
                 };
                 painter.image(texture, place, part, Color32::WHITE);
                 if clip.is_doubtful_at(column) {
-                    painter.rect_stroke(place, 0.0, Stroke::new(2.0, CHECK), StrokeKind::Inside);
+                    let stroke = Stroke::new(2.0, check_color(clip));
+                    painter.rect_stroke(place, 0.0, stroke, StrokeKind::Inside);
                 }
                 painter.text(
                     place.center_bottom() + vec2(0.0, 4.0),
                     Align2::CENTER_TOP,
                     format!(
                         "{}   frame {} of {}",
-                        self.clips[clip.clip].name,
+                        self.timeline.clips[clip.clip].name,
                         still(clip).frame * strip.step + 1,
                         strip.frame_count
                     ),
@@ -657,22 +719,101 @@ impl TimelineView {
             }
         });
 
-        let doubtful = shown.iter().find(|clip| clip.is_doubtful_at(column));
-        let color = if doubtful.is_some() { CHECK } else { TEXT };
-        let text = match doubtful.and_then(|clip| clip.doubt) {
-            Some(doubt) => format!("Check by eye: {doubt}"),
-            None if shown.len() == 1 => "Only this clip shows this instant".into(),
-            None => format!("{} clips show this instant", shown.len()),
+        let doubtful = doubtful.map(|i| &moment.clips[i]);
+        let name = |clip: &PlacedClip| self.timeline.clips[clip.clip].name.clone();
+        let (text, color) = match doubtful {
+            Some(clip) if clip.answer.is_some() => (format!("Checked: {}", name(clip)), TEXT),
+            Some(clip) => (format!("Check by eye: {}", clip.doubt.unwrap_or("")), CHECK),
+            None if shown.len() == 1 => ("Only this clip shows this instant".into(), TEXT),
+            None => (format!("{} clips show this instant", shown.len()), TEXT),
         };
         let start = moment.capture_time.format("%H:%M:%S");
         let time = moment.instants[column];
         ui.painter().text(
-            area.center_bottom(),
+            area.center_bottom() - vec2(0.0, answer_height),
             Align2::CENTER_BOTTOM,
             format!("{start} + {time:.2} s    {text}"),
             FontId::proportional(14.0),
             color,
         );
+
+        let Some(clip) = doubtful else { return };
+        let status = match clip.answer {
+            Some(Answer::NotSame) => format!("The video keeps all of {}.", name(clip)),
+            _ => format!("The video leaves out the dimmed part of {}.", name(clip)),
+        };
+        let answer = clip.answer;
+        if let Some(answer) = answer_buttons(ui, area, &status, answer) {
+            let clip = moments_clip(&mut self.moments, index, column);
+            clip.answer = Some(answer);
+            // An answer can change what later clips repeat, too.
+            let first_new = first_new(&self.video(), &self.strips);
+            moments::set_new_from(&mut self.moments, &first_new);
+        }
+    }
+}
+
+/// Returns the strip index of the first frame that the video has, of each
+/// clip. The plan counts all frames, and the strip of a long clip has only
+/// every `step`th frame.
+fn first_new(parts: &[Part], strips: &[Strip]) -> Vec<Option<usize>> {
+    let mut first_new = vec![None; strips.len()];
+    for part in parts {
+        first_new[part.clip] = Some(part.first_frame.div_ceil(strips[part.clip].step));
+    }
+    first_new
+}
+
+/// Returns the doubtful clip at a column of a moment.
+fn moments_clip(moments: &mut [Moment], moment: usize, column: usize) -> &mut PlacedClip {
+    moments[moment]
+        .clips
+        .iter_mut()
+        .find(|clip| clip.is_doubtful_at(column))
+        .expect("the column has a doubtful clip")
+}
+
+/// Shows what the video does with a doubtful clip, and the buttons that
+/// change it, centered at the bottom of `area`. Returns the answer if a button
+/// is clicked.
+fn answer_buttons(ui: &mut Ui, area: Rect, status: &str, answer: Option<Answer>) -> Option<Answer> {
+    const BUTTON: Vec2 = vec2(130.0, 30.0);
+    const GAP: f32 = 10.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(status.into(), FontId::proportional(14.0), SOFT_TEXT);
+    let width = galley.size().x + 2.0 * (GAP + BUTTON.x);
+    let mut x = area.center().x - width / 2.0;
+    let y = area.bottom() - BUTTON.y;
+    ui.painter().galley(
+        pos2(x, y + (BUTTON.y - galley.size().y) / 2.0),
+        galley.clone(),
+        SOFT_TEXT,
+    );
+    x += galley.size().x + GAP;
+
+    let mut clicked = None;
+    for (text, value) in [
+        ("Same footage", Answer::Same),
+        ("Not the same", Answer::NotSame),
+    ] {
+        let button = Button::new(text).selected(answer == Some(value));
+        let response = ui.put(Rect::from_min_size(pos2(x, y), BUTTON), button);
+        if response.clicked() {
+            response.surrender_focus();
+            clicked = Some(value);
+        }
+        x += BUTTON.x + GAP;
+    }
+    clicked
+}
+
+/// Returns the outline color of a doubtful clip.
+fn check_color(clip: &PlacedClip) -> Color32 {
+    if clip.answer.is_some() {
+        CHECKED
+    } else {
+        CHECK
     }
 }
 

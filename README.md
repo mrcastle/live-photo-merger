@@ -1,9 +1,9 @@
 # live-photo-merger
 
-Finds iPhone Live Photo clips (`.MOV`) that overlap, and merges clips into one video in the order of capture. There are two programs:
+Finds iPhone Live Photo clips (`.MOV`) that overlap, and merges the clips into one video in the order of capture. The video has each moment one time: footage that repeats an earlier clip is left out. There are two programs:
 
-- A desktop app that shows all clips on one timeline, lines up the clips that overlap, and marks the footage that repeats.
-- A command line tool that prints a report and merges the clips.
+- A desktop app that shows all clips on one timeline, lines up the clips that overlap, marks the footage that repeats, and saves the video.
+- A command line tool that prints a report and saves the video.
 
 ![Desktop app with overlapping clips on one timeline, and a preview of the shared frame](assets/timeline.png)
 
@@ -55,7 +55,20 @@ The playhead is always on one frame. The top of the window shows that frame for 
 | Zoom | Use the slider, or Ctrl + mouse wheel. "Fit this moment" fits the clips at the playhead. |
 | Make the rows higher | Drag the line above the timeline. |
 
-The app does not merge clips. Use the command line tool.
+### Check an overlap
+
+When the playhead is on an overlap to check, the preview shows two buttons:
+
+- "Same footage": the video leaves out the dimmed part of the clip.
+- "Not the same": the overlap is not real. The video keeps all of the clip, and the clip is no longer dimmed. The place of the clip is then not sure, so it makes footage of a later clip a repeat only if the two clips match directly.
+
+If you do not answer, the video leaves out the dimmed part. A checked overlap has a grey outline. The header shows how many overlaps are not checked.
+
+### Save the video
+
+Click "Save video…". The Save dialog opens in the folder above the clip folder, with a name that has the time of the save, for example `live-photos-2026-12-14_153000.mp4`.
+
+The app shows how much of the video is saved and about how much time is left. "Cancel" stops the save and leaves no file. At the end, "Show in folder" opens the folder of the video.
 
 ## Command line tool
 
@@ -79,7 +92,9 @@ cargo run --release -p live-photo-merger -- --input <FOLDER> --report --json
 cargo run --release -p live-photo-merger -- --input <FOLDER> --output <FOLDER>
 ```
 
-This prints the report, then writes `merged_livephotos.mp4` to the output folder. An existing file with that name is replaced. The merge copies the video and audio streams; it does not re-encode.
+This prints the report, then saves the video in the output folder, with a name that has the time of the save. The video leaves out the footage that repeats. For overlaps to check by eye, it uses the measured offset, as the app does when you do not answer.
+
+Ctrl+C stops the save and leaves no file. The exit code is then 130.
 
 ### Options
 
@@ -106,7 +121,7 @@ The text report has these sections:
 | Summary | Clip count, time span, overlap groups, and match strength counts. |
 | Timeline | All clips in merge order. Overlapping clips are shown as a group, with the start of each clip in seconds from the start of the group. |
 | Check these overlaps | Overlaps that you must check by eye. See "Match strength". |
-| Not Live Photos | Clips with no Live Photo tag. The merge keeps them. |
+| Not Live Photos | Clips with no Live Photo tag. The merge uses them. |
 | Save time used | Clips with no `creationdate` tag. Their order can be wrong. |
 | Skipped | Files that ffprobe could not read, and why. |
 
@@ -127,13 +142,13 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 3. **Frame match.** ffmpeg decodes each candidate clip to 48 × 27 grey frames. Two frames match if their mean pixel difference is 1.0 or less. The offset that most matching frames agree on is the start of the second clip, relative to the first.
 4. **Groups.** Clips that are joined by overlaps form a group. In a group, the clips are in the order of their measured start.
 5. **Merge order.** Clips are in order of capture time. Each group is in its measured order.
+6. **Video.** Each clip starts at its first frame that no earlier clip of its group has. A clip with no new frame is left out. ffmpeg cuts each clip at that frame and encodes it again, because a cut without encoding can only be at a key frame. The clips are turned upright and fitted to the most common picture size, with black bars if necessary. All clips get limited colour range and BT.709 colour, because the video has one set of colour tags for all clips. The frame rate stays variable, so no frame is added. The video is H.264 (CRF 18) with AAC audio. Clips with no audio get silence.
 
 ## Limits
 
-- The merge joins whole clips. Footage that two clips share is in the merged video two times.
+- If the offset of an overlap is wrong, the video can lose or repeat a frame or more at that place. Check the overlaps that the app marks. You cannot move a clip by hand.
 - The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
-- A file name with an apostrophe (`'`) causes the merge to fail.
-- Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC.
+- Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC. The save encodes the video again: about 4 minutes for 85 clips (3.5 minutes of video).
 - For a video of more than 2048 frames (about 1 minute), the app shows every second frame, every third, and so on.
 
 ## Local folders
@@ -157,7 +172,7 @@ crates/
     src/probe.rs      folder scan and clip metadata from ffprobe
     src/frames.rs     frame decode with ffmpeg, and frame comparison
     src/timeline.rs   candidate pairs, frame match, match strength, groups, merge order
-    src/merge.rs      merge with the ffmpeg concat demuxer
+    src/merge.rs      the parts of the video, and the save with ffmpeg
     src/picture.rs    colour film strips and still frames
     src/ffmpeg.rs     runs ffmpeg and ffprobe
   cli/              live-photo-merger: the command line tool
@@ -166,11 +181,12 @@ crates/
     tests/            end-to-end tests of the program
   ui/               live-photo-merger-ui: the desktop app (egui)
     src/main.rs       window setup
-    src/app.rs        start, progress and error screens, and the open folder
+    src/app.rs        start, progress, save and error screens
     src/loader.rs     background reading of a folder
     src/moments.rs    place of each clip on the timeline
-    src/timeline_view.rs  timeline, overview and preview
+    src/timeline_view.rs  timeline, overview, preview and check answers
     src/stills.rs     sharp frames for the preview
+    src/saver.rs      background save of the video
 ```
 
 Rules:

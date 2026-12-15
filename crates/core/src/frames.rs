@@ -115,7 +115,12 @@ fn to_frames(path: &Path, times: &[f64], pixels: &[u8]) -> Result<Vec<Frame>, Bo
         .collect())
 }
 
-fn frame_times(path: &Path) -> Result<Vec<f64>, Box<dyn Error>> {
+/// Returns the time of each frame of a clip, in order, in seconds.
+///
+/// # Errors
+///
+/// Returns an error if ffprobe fails or gives a time that is not a number.
+pub fn frame_times(path: &Path) -> Result<Vec<f64>, Box<dyn Error>> {
     let output = ffmpeg::command("ffprobe")
         .args([
             "-v",
