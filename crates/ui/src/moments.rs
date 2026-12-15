@@ -45,6 +45,8 @@ pub struct PlacedClip {
     pub doubt: Option<&'static str>,
     /// What the user said about a doubtful place.
     pub answer: Option<Answer>,
+    /// The first column that the video has. The columns before it are dimmed.
+    pub new_from: usize,
 }
 
 /// The user's answer to a check by eye.
@@ -83,13 +85,19 @@ impl PlacedClip {
         self.doubt.is_some() && self.contains(column) && column < self.repeat_end
     }
 
-    /// Returns the first column that the video has.
-    pub fn new_from(&self) -> usize {
-        if self.answer == Some(Answer::NotSame) {
-            self.first()
-        } else {
-            self.repeat_end
-        }
+    /// Returns the column of a frame, or the end if the frame is `None`.
+    fn column_of(&self, frame: Option<usize>) -> usize {
+        frame
+            .and_then(|frame| self.columns.get(frame).copied())
+            .unwrap_or(self.end())
+    }
+}
+
+/// Sets the first column that the video has, of each clip. `first_new` is as
+/// in [`arrange`].
+pub fn set_new_from(moments: &mut [Moment], first_new: &[Option<usize>]) {
+    for clip in moments.iter_mut().flat_map(|moment| &mut moment.clips) {
+        clip.new_from = clip.column_of(first_new[clip.clip]);
     }
 }
 
@@ -143,10 +151,10 @@ fn place(
             repeat_end: 0,
             doubt: doubt(timeline, clip, &clips[..i]),
             answer: None,
+            new_from: 0,
         };
-        clip.repeat_end = first_new[clip.clip]
-            .and_then(|frame| clip.columns.get(frame).copied())
-            .unwrap_or(clip.end());
+        clip.repeat_end = clip.column_of(first_new[clip.clip]);
+        clip.new_from = clip.repeat_end;
         clip.row = row_ends
             .iter()
             .position(|&row_end| row_end <= clip.first())
@@ -317,6 +325,7 @@ mod tests {
             repeat_end: 2,
             doubt: None,
             answer: None,
+            new_from: 2,
         };
         let frames: Vec<_> = (2..6).map(|column| clip.frame_at(column)).collect();
         assert_eq!(frames, [0, 0, 1, 2]);
@@ -326,13 +335,16 @@ mod tests {
     fn one_matching_frame_is_doubtful() {
         let mut moments = moments(&[("A", 0, &[10, 20, 30]), ("B", 2, &[30, 40, 50])]);
 
-        let mut b = moments.remove(0).clips.remove(1);
+        let b = &moments[0].clips[1];
         assert_eq!(b.doubt, Some("only one frame matches"));
         assert!(b.is_doubtful_at(2));
         assert!(!b.is_doubtful_at(3));
-        assert_eq!(b.new_from(), 3);
-        b.answer = Some(Answer::NotSame);
-        assert_eq!(b.new_from(), 2);
+        assert_eq!(b.new_from, 3);
+
+        set_new_from(&mut moments, &[Some(0), Some(0)]);
+        assert_eq!(moments[0].clips[1].new_from, 2);
+        set_new_from(&mut moments, &[Some(0), None]);
+        assert_eq!(moments[0].clips[1].new_from, 5);
     }
 
     #[test]

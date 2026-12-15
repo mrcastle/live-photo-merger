@@ -21,6 +21,8 @@ pub struct App {
     open: Option<(PathBuf, TimelineView)>,
     scan: Option<Scan>,
     saving: Option<Saving>,
+    /// Cancelled saves that may still be stopping ffmpeg.
+    stopping: Vec<saver::Stopping>,
     saved: Option<Saved>,
     error: Option<Problem>,
 }
@@ -86,6 +88,7 @@ impl App {
             open: None,
             scan: None,
             saving: None,
+            stopping: Vec::new(),
             saved: None,
             error: None,
         };
@@ -220,7 +223,11 @@ impl App {
             Action::Cancel => self.scan = None,
             Action::CloseError => self.error = None,
             Action::Save => self.save(ctx, frame),
-            Action::CancelSave => self.saving = None,
+            Action::CancelSave => {
+                if let Some(saving) = self.saving.take() {
+                    self.stopping.push(saving.saver.cancel());
+                }
+            }
             Action::ShowInFolder(path) => show_in_folder(&path),
             Action::CloseSaved => self.saved = None,
         }
@@ -229,8 +236,9 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self) {
-        if let Some(saving) = self.saving.take() {
-            saving.saver.stop();
+        let saving = self.saving.take().map(|saving| saving.saver.cancel());
+        for stopping in self.stopping.drain(..).chain(saving) {
+            stopping.wait();
         }
     }
 
@@ -238,6 +246,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
         self.receive_save();
+        self.stopping.retain(|stopping| !stopping.is_finished());
 
         let mut action = if let Some(scan) = &self.scan {
             show_scan(ui, scan)
@@ -421,7 +430,6 @@ fn show_saved(ui: &mut Ui, saved: &Saved) -> Option<Action> {
         ));
         ui.add_space(16.0);
         ui.horizontal(|ui| {
-            // Centers the two buttons in the column.
             let width = 150.0 + 170.0 + ui.spacing().item_spacing.x;
             ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
             if ui

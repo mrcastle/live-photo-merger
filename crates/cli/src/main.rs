@@ -10,8 +10,11 @@ use std::error::Error;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<ExitCode, Box<dyn Error>> {
     let matches = cli().get_matches();
     let input = Path::new(
         matches
@@ -38,11 +41,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     if matches.get_flag("json") {
         println!("{}", report::json(input, &timeline, &skipped)?);
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     println!("{}", report::text(input, &timeline, &skipped));
     if matches.get_flag("report") {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let output_folder = Path::new(
@@ -64,6 +67,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<Vec<f64>>, _>>()?;
     let times: Vec<&[f64]> = times.iter().map(Vec::as_slice).collect();
     let parts = merge::plan(&timeline, &times, &[]);
+    // Ctrl+C stops the save, so that it deletes its temporary files.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed))?;
     let mut shown = String::new();
     let saved = merge::save(&parts, &output_path, |done, total| {
         let line = format!("Saving the video: {done:.0} of {total:.0} s");
@@ -72,12 +79,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             let _ = std::io::stderr().flush();
             shown = line;
         }
-        true
+        !interrupted.load(Ordering::Relaxed)
     })?;
-    assert!(saved, "the save is not cancelled");
+    if !saved {
+        eprintln!("\nStopped. No video was saved.");
+        return Ok(ExitCode::from(130));
+    }
     eprintln!("\nCreated: {}", output_path.display());
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cli() -> ClapCommand {

@@ -16,18 +16,32 @@ pub enum Message {
     Failed(String),
 }
 
-/// A save that runs in the background. Dropping it cancels the save.
+/// A save that runs in the background. Dropping it cancels the save, but
+/// does not wait for it to stop.
 pub struct Saver {
     pub messages: Receiver<Message>,
     thread: JoinHandle<()>,
 }
 
+/// A cancelled save that is stopping ffmpeg and deleting its temporary files.
+pub struct Stopping(JoinHandle<()>);
+
 impl Saver {
-    /// Cancels the save, and waits until ffmpeg has stopped and the
-    /// temporary files are deleted.
-    pub fn stop(self) {
-        drop(self.messages);
-        let _ = self.thread.join();
+    /// Cancels the save. It stops at its next progress report, when it finds
+    /// that no one receives the messages.
+    pub fn cancel(self) -> Stopping {
+        Stopping(self.thread)
+    }
+}
+
+impl Stopping {
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    /// Waits until ffmpeg has stopped and the temporary files are deleted.
+    pub fn wait(self) {
+        let _ = self.0.join();
     }
 }
 

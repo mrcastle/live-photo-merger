@@ -39,11 +39,12 @@ pub struct Part {
 ///
 /// `times` has the frame times of each clip, by clip index. The clips in
 /// `keep_whole` keep all their frames: the user said that their overlap is not
-/// real.
+/// real. Such a clip has no sure place in its group, so it covers only the
+/// clips that match it directly.
 pub fn plan(timeline: &Timeline, times: &[&[f64]], keep_whole: &[usize]) -> Vec<Part> {
     let group_index = timeline.group_index();
-    // The time of the last frame that earlier clips of the group have.
-    let mut covered: HashMap<usize, f64> = HashMap::new();
+    // Each earlier clip of a group, with the time of its last frame.
+    let mut ends: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
     let mut parts = Vec::new();
     for clip in timeline.merge_order() {
         let clip_times = times[clip];
@@ -51,21 +52,28 @@ pub fn plan(timeline: &Timeline, times: &[&[f64]], keep_whole: &[usize]) -> Vec<
             continue;
         };
         // Places the frames of the clip in the time of its group.
-        let mut alone = f64::NEG_INFINITY;
-        let (start, covered) = match group_index[clip] {
+        let mut alone = Vec::new();
+        let (start, earlier) = match group_index[clip] {
             Some(g) => {
                 let group = &timeline.groups[g];
                 let start = group.starts[group.position(clip)];
-                (start, covered.entry(g).or_insert(f64::NEG_INFINITY))
+                (start, ends.entry(g).or_default())
             }
             None => (0.0, &mut alone),
         };
+        let covered = earlier
+            .iter()
+            .filter(|&&(other, _)| {
+                !keep_whole.contains(&other) || timeline.find_overlap(other, clip).is_some()
+            })
+            .map(|&(_, end)| end)
+            .fold(f64::NEG_INFINITY, f64::max);
         let first_frame = if keep_whole.contains(&clip) {
             0
         } else {
-            clip_times.partition_point(|time| start + time <= *covered + SAME_FRAME_SECONDS)
+            clip_times.partition_point(|time| start + time <= covered + SAME_FRAME_SECONDS)
         };
-        *covered = covered.max(start + last);
+        earlier.push((clip, start + last));
         if first_frame == clip_times.len() {
             continue;
         }
@@ -100,7 +108,8 @@ pub fn file_name(now: chrono::NaiveDateTime) -> String {
 ///
 /// `progress` gets the seconds of video saved and the total, about ten times
 /// a second, from the calling thread. If it returns false, the save stops and
-/// returns `Ok(false)`, and no file is left.
+/// returns `Ok(false)`, and no file is left. This also applies if ffmpeg fails
+/// after the cancel, for example because Ctrl+C stopped it too.
 ///
 /// # Errors
 ///
@@ -125,6 +134,11 @@ pub fn save(
     let size = most_common_size(&streams);
 
     let work = WorkFolder::new()?;
+    // Each save has its own partial file, so that a save that is still
+    // stopping cannot delete the partial file of a new save to the same path.
+    let mut partial = output.as_os_str().to_owned();
+    partial.push(format!(".{}.part", work.id));
+    let partial = PathBuf::from(partial);
     let total: f64 = parts.iter().map(|part| part.duration).sum();
     let cancelled = AtomicBool::new(false);
     let done = Mutex::new(0.0);
@@ -153,42 +167,56 @@ pub fn save(
             }
         }
     };
-    thread::scope(|scope| {
+    let stopped = thread::scope(|scope| {
         let workers: Vec<_> = (0..workers).map(|_| scope.spawn(encode_all)).collect();
         let saved = || *done.lock().expect("no worker panics");
-        watch(&workers, &cancelled, || progress(saved(), total));
+        watch(&workers, &cancelled, || progress(saved(), total))
     });
+    if stopped {
+        return Ok(false);
+    }
     if let Some(error) = failure.into_inner().expect("no worker panics") {
         return Err(error.into());
     }
-    if cancelled.load(Ordering::Relaxed) {
-        return Ok(false);
-    }
 
-    thread::scope(|scope| {
-        let joiner = scope.spawn(|| join(&work.path, parts.len(), output, &cancelled));
-        watch(std::slice::from_ref(&joiner), &cancelled, || {
+    let (stopped, joined) = thread::scope(|scope| {
+        let joiner = scope.spawn(|| join(&work.path, parts.len(), &partial, &cancelled));
+        let stopped = watch(std::slice::from_ref(&joiner), &cancelled, || {
             progress(total, total)
         });
-        joiner.join().expect("the join does not panic")
-    })
-    .map_err(Into::into)
+        (stopped, joiner.join().expect("the join does not panic"))
+    });
+    if stopped || joined != Ok(true) {
+        let _ = fs::remove_file(&partial);
+    }
+    if stopped {
+        return Ok(false);
+    }
+    joined?;
+    fs::rename(&partial, output)?;
+    Ok(true)
 }
 
-/// Calls `keep_going` about ten times a second until the threads end. If it
-/// returns false, sets `cancelled`, which stops the threads.
+/// Calls `keep_going` about ten times a second until the threads end, and
+/// once more at the end. If it returns false, sets `cancelled`, which stops
+/// the threads. Returns true if it returned false.
 fn watch<T>(
     threads: &[thread::ScopedJoinHandle<T>],
     cancelled: &AtomicBool,
     mut keep_going: impl FnMut() -> bool,
-) {
-    while !threads.iter().all(thread::ScopedJoinHandle::is_finished) {
+) -> bool {
+    let mut stopped = false;
+    loop {
+        let finished = threads.iter().all(thread::ScopedJoinHandle::is_finished);
         if !keep_going() {
+            stopped = true;
             cancelled.store(true, Ordering::Relaxed);
+        }
+        if finished {
+            return stopped;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    keep_going();
 }
 
 fn segment_name(index: usize) -> String {
@@ -206,10 +234,13 @@ fn encode(
     cancelled: &AtomicBool,
 ) -> Result<bool, String> {
     // `-copyts` keeps the times of the clip, so that the audio is cut at the
-    // time of the first kept frame.
+    // time of the first kept frame. The join copies the video and keeps the
+    // colour tags of the first part only, so every part gets the same range and
+    // tags.
     let video = format!(
         "[0:v:0]trim=start_frame={},setpts=PTS-STARTPTS,\
-         scale={width}:{height}:force_original_aspect_ratio=decrease,\
+         scale={width}:{height}:force_original_aspect_ratio=decrease:\
+         out_range=tv:out_color_matrix=bt709,\
          pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v]",
         part.first_frame
     );
@@ -237,18 +268,20 @@ fn encode(
         .args(["-filter_complex", &format!("{video};{audio}")])
         .args(["-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"])
         .args(["-c:v", "libx264", "-crf", "18", "-preset", "medium"])
+        .args(["-color_range", "tv", "-colorspace", "bt709"])
+        .args(["-color_primaries", "bt709", "-color_trc", "bt709"])
         .args(["-c:a", "pcm_s16le"])
         .arg(segment);
     let name = part.path.file_name().unwrap_or_default().display();
     run(command, cancelled).map_err(|error| format!("Could not save {name}: {error}"))
 }
 
-/// Joins the parts into the output file. The video is written under another
-/// name first, so that a stopped save leaves no part of a file.
+/// Joins the parts into `partial`. The caller renames it to the output file,
+/// so that a stopped save leaves no part of a file at the output path.
 fn join(
     folder: &Path,
     count: usize,
-    output: &Path,
+    partial: &Path,
     cancelled: &AtomicBool,
 ) -> Result<bool, String> {
     // The names are relative, so ffmpeg finds the segments next to the list
@@ -260,23 +293,14 @@ fn join(
     let list_path = folder.join("list.txt");
     fs::write(&list_path, list).map_err(|error| error.to_string())?;
 
-    let mut partial = output.as_os_str().to_owned();
-    partial.push(".part");
-    let partial = PathBuf::from(partial);
     let mut command = ffmpeg::command("ffmpeg");
     command
         .args(["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
         .arg(&list_path)
         .args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
         .args(["-movflags", "+faststart", "-f", "mp4"])
-        .arg(&partial);
-    let finished = run(command, cancelled);
-    if finished != Ok(true) {
-        let _ = fs::remove_file(&partial);
-        return finished.map_err(|error| format!("Could not join the parts: {error}"));
-    }
-    fs::rename(&partial, output).map_err(|error| error.to_string())?;
-    Ok(true)
+        .arg(partial);
+    run(command, cancelled).map_err(|error| format!("Could not join the parts: {error}"))
 }
 
 /// Runs ffmpeg until it ends, or stops it if the save is cancelled. Returns
@@ -331,6 +355,8 @@ fn stop(child: &mut Child) {
 /// dropped.
 struct WorkFolder {
     path: PathBuf,
+    /// Unique to this save.
+    id: String,
 }
 
 impl WorkFolder {
@@ -338,10 +364,10 @@ impl WorkFolder {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_nanos());
-        let name = format!("live-photo-merger-{}-{nanos}", std::process::id());
-        let path = std::env::temp_dir().join(name);
+        let id = format!("{}-{nanos}", std::process::id());
+        let path = std::env::temp_dir().join(format!("live-photo-merger-{id}"));
         fs::create_dir_all(&path)?;
-        Ok(Self { path })
+        Ok(Self { path, id })
     }
 }
 
@@ -485,6 +511,28 @@ mod tests {
         let clips: &[(&str, i64, &[u8])] = &[("A", 0, &[10, 20, 30, 40]), ("B", 2, &[30, 40, 50])];
         let expected = [("A", 0), ("B", 0)].map(|(n, f)| (n.to_string(), f));
         assert_eq!(plan_of(clips, &["B"]), expected);
+    }
+
+    #[test]
+    fn a_clip_kept_whole_covers_only_the_clips_that_match_it() {
+        // B matches A at a wrong place that also covers the start of C. C
+        // matches A, not B, so B leaves C whole.
+        let clips: &[(&str, i64, &[u8])] = &[
+            ("A", 0, &[10, 20, 30, 40, 50, 60]),
+            ("B", 3, &[40, 100, 120, 140, 160]),
+            ("C", 4, &[50, 60, 70, 80]),
+        ];
+        let kept = [("A", 0), ("B", 0), ("C", 2)].map(|(n, f)| (n.to_string(), f));
+        assert_eq!(plan_of(clips, &["B"]), kept);
+
+        // D matches B, so B covers the start of D.
+        let clips: &[(&str, i64, &[u8])] = &[
+            ("A", 0, &[10, 20, 30, 40]),
+            ("B", 3, &[40, 100, 120, 140]),
+            ("D", 5, &[120, 140, 200]),
+        ];
+        let kept = [("A", 0), ("B", 0), ("D", 2)].map(|(n, f)| (n.to_string(), f));
+        assert_eq!(plan_of(clips, &["B"]), kept);
     }
 
     #[test]

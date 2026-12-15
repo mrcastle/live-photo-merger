@@ -19,14 +19,43 @@ fn generate_clips(test_name: &str) -> PathBuf {
 
     let shared = "testsrc2=size=320x180:rate=30";
     let other = "mandelbrot=size=320x180:rate=30";
-    generate_clip(&folder.join("first.MOV"), shared, 0, "10:00:01", true);
-    generate_clip(&folder.join("second.MOV"), shared, 2, "10:00:00", true);
-    generate_clip(&folder.join("other.MOV"), other, 0, "10:00:05", false);
+    generate_clip(
+        &folder.join("first.MOV"),
+        shared,
+        0,
+        "10:00:01",
+        true,
+        "yuv420p",
+    );
+    generate_clip(
+        &folder.join("second.MOV"),
+        shared,
+        2,
+        "10:00:00",
+        true,
+        "yuv420p",
+    );
+    // Full range, as some phones record, while the other clips are limited.
+    generate_clip(
+        &folder.join("other.MOV"),
+        other,
+        0,
+        "10:00:05",
+        false,
+        "yuvj420p",
+    );
     folder
 }
 
 /// Encodes without loss, so that shared frames stay pixel-identical.
-fn generate_clip(path: &Path, source: &str, start: u32, capture_time: &str, audio: bool) {
+fn generate_clip(
+    path: &Path,
+    source: &str,
+    start: u32,
+    capture_time: &str,
+    audio: bool,
+    pixel_format: &str,
+) {
     let cut = format!("{source},trim=start={start}:duration=3,setpts=PTS-STARTPTS");
     let creationdate = format!("com.apple.quicktime.creationdate=2024-01-01T{capture_time}+0000");
     let mut command = Command::new("ffmpeg");
@@ -39,7 +68,11 @@ fn generate_clip(path: &Path, source: &str, start: u32, capture_time: &str, audi
         .args(["-metadata", &creationdate])
         .args(["-metadata", "com.apple.quicktime.content.identifier=TEST"])
         .args(["-movflags", "use_metadata_tags"])
-        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"])
+        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", pixel_format])
+        // As phones tag their clips. Without tags, ffmpeg takes small
+        // pictures as BT.601, and the merge converts them to BT.709.
+        .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
+        .args(["-color_trc", "bt709"])
         .arg(path)
         .output()
         .expect("ffmpeg is on PATH");
@@ -119,6 +152,11 @@ fn merge_leaves_out_the_frames_that_repeat() {
         assert!(difference < 2.0, "frame {i} differs by {difference}");
     }
 
+    // The MP4 file has the colour tags of the first part only, and some
+    // players use only those. So all frames must have the same range.
+    let ranges = frame_ranges(&merged);
+    assert!(ranges.iter().all(|range| range == "tv"), "{ranges:?}");
+
     let duration = |stream| stream_duration(&merged, stream);
     let (video, audio) = (duration("v"), duration("a"));
     assert!((video - 8.0).abs() < 0.01, "video is {video} s");
@@ -126,6 +164,21 @@ fn merge_leaves_out_the_frames_that_repeat() {
         (audio - video).abs() < 0.03,
         "audio is {audio} s, video {video} s"
     );
+}
+
+/// Returns the colour range of each frame: `tv` (limited) or `pc` (full).
+fn frame_ranges(path: &Path) -> Vec<String> {
+    let output = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "frame=color_range", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| line.trim_end_matches(',').to_string())
+        .collect()
 }
 
 /// Returns the duration of the first stream of a type: `v` or `a`.

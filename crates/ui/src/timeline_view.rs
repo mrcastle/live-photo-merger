@@ -88,12 +88,8 @@ impl TimelineView {
     pub fn new(ctx: &Context, library: Library) -> Self {
         let times: Vec<&[f64]> = library.strips.iter().map(|s| s.times.as_slice()).collect();
         let all_times: Vec<&[f64]> = library.times.iter().map(Vec::as_slice).collect();
-        // The plan counts all frames, and the strip of a long clip has only
-        // every `step`th frame.
-        let mut first_new = vec![None; times.len()];
-        for part in merge::plan(&library.timeline, &all_times, &[]) {
-            first_new[part.clip] = Some(part.first_frame.div_ceil(library.strips[part.clip].step));
-        }
+        let parts = merge::plan(&library.timeline, &all_times, &[]);
+        let first_new = first_new(&parts, &library.strips);
         let moments = moments::arrange(&library.timeline, &times, &first_new);
         let times = times.into_iter().map(<[f64]>::to_vec);
         let stills = library.timeline.clips.iter().cloned().zip(times).collect();
@@ -602,8 +598,8 @@ impl TimelineView {
             painter.image(texture, place, part, Color32::WHITE);
         }
 
-        if clip.new_from() > clip.first() {
-            painter.rect_filled(pictures.with_max_x(x(clip.new_from())), 0.0, DIM);
+        if clip.new_from > clip.first() {
+            painter.rect_filled(pictures.with_max_x(x(clip.new_from)), 0.0, DIM);
         }
         if clip.doubt.is_some() && clip.repeat_end > clip.first() {
             let doubtful = pictures.with_max_x(x(clip.repeat_end));
@@ -750,8 +746,22 @@ impl TimelineView {
         if let Some(answer) = answer_buttons(ui, area, &status, answer) {
             let clip = moments_clip(&mut self.moments, index, column);
             clip.answer = Some(answer);
+            // An answer can change what later clips repeat, too.
+            let first_new = first_new(&self.video(), &self.strips);
+            moments::set_new_from(&mut self.moments, &first_new);
         }
     }
+}
+
+/// Returns the strip index of the first frame that the video has, of each
+/// clip. The plan counts all frames, and the strip of a long clip has only
+/// every `step`th frame.
+fn first_new(parts: &[Part], strips: &[Strip]) -> Vec<Option<usize>> {
+    let mut first_new = vec![None; strips.len()];
+    for part in parts {
+        first_new[part.clip] = Some(part.first_frame.div_ceil(strips[part.clip].step));
+    }
+    first_new
 }
 
 /// Returns the doubtful clip at a column of a moment.

@@ -60,7 +60,7 @@ The playhead is always on one frame. The top of the window shows that frame for 
 When the playhead is on an overlap to check, the preview shows two buttons:
 
 - "Same footage": the video leaves out the dimmed part of the clip.
-- "Not the same": the overlap is not real. The video keeps all of the clip, and the clip is no longer dimmed.
+- "Not the same": the overlap is not real. The video keeps all of the clip, and the clip is no longer dimmed. The place of the clip is then not sure, so it makes footage of a later clip a repeat only if the two clips match directly.
 
 If you do not answer, the video leaves out the dimmed part. A checked overlap has a grey outline. The header shows how many overlaps are not checked.
 
@@ -93,6 +93,8 @@ cargo run --release -p live-photo-merger -- --input <FOLDER> --output <FOLDER>
 ```
 
 This prints the report, then saves the video in the output folder, with a name that has the time of the save. The video leaves out the footage that repeats. For overlaps to check by eye, it uses the measured offset, as the app does when you do not answer.
+
+Ctrl+C stops the save and leaves no file. The exit code is then 130.
 
 ### Options
 
@@ -140,7 +142,7 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 3. **Frame match.** ffmpeg decodes each candidate clip to 48 × 27 grey frames. Two frames match if their mean pixel difference is 1.0 or less. The offset that most matching frames agree on is the start of the second clip, relative to the first.
 4. **Groups.** Clips that are joined by overlaps form a group. In a group, the clips are in the order of their measured start.
 5. **Merge order.** Clips are in order of capture time. Each group is in its measured order.
-6. **Video.** Each clip starts at its first frame that no earlier clip of its group has. A clip with no new frame is left out. ffmpeg cuts each clip at that frame and encodes it again, because a cut without encoding can only be at a key frame. The clips are turned upright and fitted to the most common picture size, with black bars if necessary. The frame rate stays variable, so no frame is added. The video is H.264 (CRF 18) with AAC audio. Clips with no audio get silence.
+6. **Video.** Each clip starts at its first frame that no earlier clip of its group has. A clip with no new frame is left out. ffmpeg cuts each clip at that frame and encodes it again, because a cut without encoding can only be at a key frame. The clips are turned upright and fitted to the most common picture size, with black bars if necessary. All clips get limited colour range and BT.709 colour, because the video has one set of colour tags for all clips. The frame rate stays variable, so no frame is added. The video is H.264 (CRF 18) with AAC audio. Clips with no audio get silence.
 
 ## Limits
 
