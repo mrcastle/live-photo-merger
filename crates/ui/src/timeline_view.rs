@@ -659,10 +659,10 @@ impl TimelineView {
         };
         self.stills.want(shown.iter().map(|c| still(c)).collect());
 
-        let doubtful = moment.clips.iter().position(|c| c.is_doubtful_at(column));
+        let doubtful_index = doubtful_at(&self.checks, moment, self.playhead);
         let area = ui.available_rect_before_wrap();
         let (name_height, scroll_bar_height, caption_height) = (20.0, 14.0, 24.0);
-        let answer_height = if doubtful.is_some() { 40.0 } else { 0.0 };
+        let answer_height = if doubtful_index.is_some() { 40.0 } else { 0.0 };
         // The height does not depend on the other pictures, so the middle one
         // keeps its size. It is as large as fits.
         let middle_aspect = shown.first().map_or(1.0, |c| self.strips[c.clip].aspect());
@@ -719,7 +719,7 @@ impl TimelineView {
             }
         });
 
-        let doubtful = doubtful.map(|i| &moment.clips[i]);
+        let doubtful = doubtful_index.map(|i| &moment.clips[i]);
         let name = |clip: &PlacedClip| self.timeline.clips[clip.clip].name.clone();
         let (text, color) = match doubtful {
             Some(clip) if clip.answer.is_some() => (format!("Checked: {}", name(clip)), TEXT),
@@ -737,15 +737,16 @@ impl TimelineView {
             color,
         );
 
-        let Some(clip) = doubtful else { return };
+        let (Some(clip), Some(clip_index)) = (doubtful, doubtful_index) else {
+            return;
+        };
         let status = match clip.answer {
             Some(Answer::NotSame) => format!("The video keeps all of {}.", name(clip)),
             _ => format!("The video leaves out the dimmed part of {}.", name(clip)),
         };
         let answer = clip.answer;
         if let Some(answer) = answer_buttons(ui, area, &status, answer) {
-            let clip = moments_clip(&mut self.moments, index, column);
-            clip.answer = Some(answer);
+            self.moments[index].clips[clip_index].answer = Some(answer);
             // An answer can change what later clips repeat, too.
             let first_new = first_new(&self.video(), &self.strips);
             moments::set_new_from(&mut self.moments, &first_new);
@@ -764,13 +765,16 @@ fn first_new(parts: &[Part], strips: &[Strip]) -> Vec<Option<usize>> {
     first_new
 }
 
-/// Returns the doubtful clip at a column of a moment.
-fn moments_clip(moments: &mut [Moment], moment: usize, column: usize) -> &mut PlacedClip {
-    moments[moment]
-        .clips
-        .iter_mut()
-        .find(|clip| clip.is_doubtful_at(column))
-        .expect("the column has a doubtful clip")
+/// Returns the index of the doubtful clip to answer at a place of a moment. On
+/// a check, it is the clip of the check, because an earlier doubtful clip can
+/// also cover the place.
+fn doubtful_at(checks: &[Check], moment: &Moment, place: Place) -> Option<usize> {
+    let doubtful = |clip: usize| moment.clips[clip].is_doubtful_at(place.column);
+    checks
+        .iter()
+        .find(|check| check.place == place && doubtful(check.clip))
+        .map(|check| check.clip)
+        .or_else(|| (0..moment.clips.len()).find(|&clip| doubtful(clip)))
 }
 
 /// Shows what the video does with a doubtful clip, and the buttons that
@@ -895,6 +899,37 @@ fn count(n: usize, noun: &str) -> String {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_answers_its_own_clip() {
+        let clip = |clip, first: usize, repeat_end, end| PlacedClip {
+            clip,
+            columns: (first..end).collect(),
+            row: clip,
+            repeat_end,
+            doubt: Some("only one frame matches"),
+            answer: None,
+            new_from: repeat_end,
+        };
+        // The check of the second clip is in the doubtful part of the first.
+        let moment = Moment {
+            instants: (0..12).map(f64::from).collect(),
+            clips: vec![clip(0, 2, 8, 10), clip(1, 3, 10, 12)],
+            capture_time: chrono::DateTime::parse_from_rfc3339("2024-01-01T12:00:00Z").unwrap(),
+            duration: 12.0,
+            gap: 0.0,
+        };
+        let place = |column| Place { moment: 0, column };
+        let checks = [(5, 0), (6, 1)].map(|(column, clip)| Check {
+            place: place(column),
+            clip,
+        });
+
+        assert_eq!(doubtful_at(&checks, &moment, place(6)), Some(1));
+        assert_eq!(doubtful_at(&checks, &moment, place(7)), Some(0));
+        assert_eq!(doubtful_at(&checks, &moment, place(9)), Some(1));
+        assert_eq!(doubtful_at(&checks, &moment, place(11)), None);
+    }
 
     #[test]
     fn the_first_picture_is_always_in_the_middle() {

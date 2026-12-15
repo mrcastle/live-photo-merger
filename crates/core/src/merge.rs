@@ -3,11 +3,11 @@
 use crate::ffmpeg;
 use crate::timeline::Timeline;
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
-use std::io::{Read, Write as _};
+use std::io::{BufRead, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -186,15 +186,17 @@ pub fn save(
         });
         (stopped, joiner.join().expect("the join does not panic"))
     });
-    if stopped || joined != Ok(true) {
+    let saved = if stopped {
+        Ok(false)
+    } else {
+        joined
+            .and_then(|_| fs::rename(&partial, output).map_err(|error| error.to_string()))
+            .map(|()| true)
+    };
+    if saved != Ok(true) {
         let _ = fs::remove_file(&partial);
     }
-    if stopped {
-        return Ok(false);
-    }
-    joined?;
-    fs::rename(&partial, output)?;
-    Ok(true)
+    Ok(saved?)
 }
 
 /// Calls `keep_going` about ten times a second until the threads end, and
@@ -312,15 +314,15 @@ fn run(mut command: std::process::Command, cancelled: &AtomicBool) -> Result<boo
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| error.to_string())?;
+    // ffmpeg waits when the pipe is full, so the pipe is read while it runs.
+    let stderr = child.stderr.take().expect("stderr is piped");
+    let reader = thread::spawn(|| last_lines(stderr));
     loop {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
             if status.success() {
                 return Ok(true);
             }
-            let mut message = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut message);
-            }
+            let message = reader.join().unwrap_or_default();
             return Err(message.trim().to_string());
         }
         if cancelled.load(Ordering::Relaxed) {
@@ -329,6 +331,21 @@ fn run(mut command: std::process::Command, cancelled: &AtomicBool) -> Result<boo
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Reads all the text, and returns its last lines. A damaged clip can make
+/// ffmpeg write one error for each frame, and the last ones are enough to
+/// show.
+fn last_lines(text: impl Read) -> String {
+    const KEEP: usize = 10;
+    let mut lines = VecDeque::with_capacity(KEEP + 1);
+    for line in BufReader::new(text).split(b'\n').map_while(Result::ok) {
+        lines.push_back(String::from_utf8_lossy(&line).trim_end().to_string());
+        if lines.len() > KEEP {
+            lines.pop_front();
+        }
+    }
+    Vec::from(lines).join("\n")
 }
 
 /// Stops ffmpeg and waits for it to end.
@@ -546,6 +563,18 @@ mod tests {
     fn part_duration_includes_the_last_frame() {
         assert!((frame_duration(&[0.0, 0.1, 0.3]) - 0.2).abs() < 1e-9);
         assert_eq!(frame_duration(&[0.5]), 1.0 / 30.0);
+    }
+
+    #[test]
+    fn last_lines_keeps_the_end_of_long_text() {
+        let mut text: Vec<u8> = (1..=50)
+            .flat_map(|i| format!("error {i}\r\n").into_bytes())
+            .collect();
+        text.extend_from_slice(b"bad \xff name\n");
+        let lines = last_lines(text.as_slice());
+        assert_eq!(lines.lines().count(), 10);
+        assert!(lines.starts_with("error 42\n"), "{lines}");
+        assert!(lines.ends_with("error 50\nbad \u{fffd} name"), "{lines}");
     }
 
     #[test]
