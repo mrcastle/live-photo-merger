@@ -1,6 +1,6 @@
 # live-photo-merger
 
-Finds iPhone Live Photo clips (`.MOV`) that overlap, and merges the clips into one video in the order of capture. The video has each moment one time: footage that repeats an earlier clip is left out. There are two programs:
+For iPhone Live Photos that are imported to a PC. Finds Live Photo clips (`.MOV`) that overlap, and merges the clips into one video in the order of capture. The video has each moment one time: footage that repeats an earlier clip is left out. There are two programs:
 
 - A desktop app that shows all clips on one timeline, lines up the clips that overlap, marks the footage that repeats, and saves the video.
 - A command line tool that prints a report and saves the video.
