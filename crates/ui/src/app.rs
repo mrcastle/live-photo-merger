@@ -100,6 +100,7 @@ impl App {
 
     fn scan(&mut self, ctx: &Context, folder: PathBuf) {
         self.error = None;
+        self.saved = None;
         self.scan = Some(Scan {
             messages: loader::start(ctx.clone(), folder.clone()),
             folder,

@@ -5,7 +5,7 @@ Finds iPhone Live Photo clips (`.MOV`) that overlap, and merges the clips into o
 - A desktop app that shows all clips on one timeline, lines up the clips that overlap, marks the footage that repeats, and saves the video.
 - A command line tool that prints a report and saves the video.
 
-![Desktop app with overlapping clips on one timeline, and a preview of the shared frame](assets/timeline.png)
+![Desktop app with two overlapping clips on one timeline, a preview of the shared frame, and an overlap to check by eye](assets/timeline.png)
 
 The clips in the picture are generated.
 
