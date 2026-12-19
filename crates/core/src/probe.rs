@@ -1,12 +1,12 @@
 //! Reads the clip metadata that places each clip on the timeline.
 
+use crate::ffmpeg;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const CREATIONDATE_TAG: &str = "com.apple.quicktime.creationdate";
 const CREATION_TIME_TAG: &str = "creation_time";
@@ -77,7 +77,12 @@ pub fn probe_folder(folder: &Path, extension: &str) -> io::Result<(Vec<Clip>, Ve
     Ok((clips, skipped))
 }
 
-fn find_files(folder: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
+/// Returns the files in `folder` with the given extension (any case).
+///
+/// # Errors
+///
+/// Returns an error if the folder cannot be read.
+pub fn find_files(folder: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for entry in fs::read_dir(folder)? {
         let path = entry?.path();
@@ -103,7 +108,7 @@ fn file_name(path: &Path) -> String {
 /// Returns a reason to show the user, if ffprobe fails or the file has no
 /// capture time or duration.
 pub fn probe_clip(path: &Path) -> Result<Clip, String> {
-    let output = Command::new("ffprobe")
+    let output = ffmpeg::command("ffprobe")
         .args(["-v", "quiet", "-print_format", "json", "-show_format"])
         .arg(path)
         .output()
