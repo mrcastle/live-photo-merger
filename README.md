@@ -43,13 +43,13 @@ The app shows how many clips it has read and about how much time is left. "Cance
 - At full zoom, every frame is next to the one before it. At a lower zoom, a picture covers several columns and shows the frame at its left edge.
 - Clips that overlap are on separate rows.
 - Bright footage is new. Dim footage repeats an earlier clip.
-- An orange outline marks an overlap that you must check by eye. "Previous" and "Next" go to these overlaps. The app does not mark a weak match if the clip also has a sure match with an earlier clip, so it can show fewer overlaps to check than the report.
+- An orange outline marks an overlap that you must check by eye. "Previous" and "Next", or the P and N keys, go to these overlaps. The app does not mark a weak match if the clip also has a sure match with an earlier clip, so it can show fewer overlaps to check than the report.
 
 The playhead is always on one frame. The top of the window shows that frame for each clip that contains it, with the frame number. The earliest clip is always in the middle, and the others are to the right and to the left.
 
 | To do this | Do this |
 |---|---|
-| Move the playhead | Click or drag on the timeline. The left and right arrow keys move it by one frame. |
+| Move the playhead | Click or drag on the timeline. The left and right arrow keys move it by one frame. Shift and an arrow key move it by 10 frames. Home and End move it to the start or the end. |
 | See more clips in the preview | Use the mouse wheel on the preview, or drag it. It centers again when the playhead moves. |
 | Move along the timeline | Use the mouse wheel, or click or drag on the overview bar. |
 | Zoom | Use the slider, or Ctrl + mouse wheel. "Fit this moment" fits the clips at the playhead. |
@@ -62,7 +62,11 @@ When the playhead is on an overlap to check, the preview shows two buttons:
 - "Same footage": the video leaves out the dimmed part of the clip.
 - "Not the same": the overlap is not real. The video keeps all of the clip, and the clip is no longer dimmed. The place of the clip is then not sure, so it makes footage of a later clip a repeat only if the two clips match directly.
 
+To compare the clips, move the playhead through the overlap with the arrow keys. One frame is not sufficient in a still scene, because many frames look the same.
+
 If you do not answer, the video leaves out the dimmed part. A checked overlap has a grey outline. The header shows how many overlaps are not checked.
+
+"Rescan", "Open folder…" and a dropped folder make a new timeline, which has no answers. If you have answered a check, the app asks before it reads the folder.
 
 ### Save the video
 
@@ -150,6 +154,7 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 - The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
 - Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC. The save encodes the video again: about 4 minutes for 85 clips (3.5 minutes of video).
 - For a video of more than 2048 frames (about 1 minute), the app shows every second frame, every third, and so on.
+- A screen reader can read the buttons, but not the timeline, the preview or the check text.
 
 ## Local folders
 

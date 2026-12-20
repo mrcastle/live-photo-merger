@@ -5,10 +5,11 @@ use crate::loader::{Library, Strip};
 use crate::moments::{self, Answer, Moment, PlacedClip};
 use crate::stills::{Still, Stills};
 use eframe::egui::scroll_area::{DragScroll, ScrollSource};
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    pos2, vec2, Align, Align2, Button, CentralPanel, Color32, Context, CursorIcon, FontId, Frame,
-    Key, Layout, Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape,
-    Slider, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2, Align2, Button, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Key,
+    Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape, Sides,
+    Slider, Stroke, StrokeKind, TextStyle, Ui, Vec2,
 };
 use live_photo_merger_core::merge::{self, Part};
 use live_photo_merger_core::probe::Skipped;
@@ -145,11 +146,6 @@ impl TimelineView {
         }
     }
 
-    /// Returns the number of clips in the folder.
-    pub fn clip_count(&self) -> usize {
-        self.timeline.clips.len()
-    }
-
     /// Returns the parts of the video, with the user's answers.
     pub fn video(&self) -> Vec<Part> {
         let times: Vec<&[f64]> = self.times.iter().map(Vec::as_slice).collect();
@@ -172,34 +168,54 @@ impl TimelineView {
             .count()
     }
 
-    /// Adds the buttons from right to left.
-    pub fn show_check_buttons(&mut self, ui: &mut Ui) {
+    /// Returns the number of checks that the user has answered.
+    pub fn answered(&self) -> usize {
+        self.checks.len() - self.unanswered()
+    }
+
+    /// Adds a row with the buttons that go to the checks, and how many are not
+    /// checked. Adds nothing if there are no checks.
+    pub fn show_checks(&mut self, ui: &mut Ui) {
         let total = self.checks.len();
         if total == 0 {
             return;
         }
-        let next = button(ui, "Next");
-        let previous = button(ui, "Previous");
-        if next || previous {
-            let i = match self.current_check {
-                None if next => 0,
-                Some(i) if next => (i + 1) % total,
-                current => (current.unwrap_or(0) + total - 1) % total,
+        ui.add_space(6.0);
+        // The buttons come first, so that they stay in place when the text
+        // changes.
+        ui.horizontal(|ui| {
+            if button(ui, "Previous", "Go to the previous check (P)") {
+                self.go_to_check(false);
+            }
+            if button(ui, "Next", "Go to the next check (N)") {
+                self.go_to_check(true);
+            }
+            let at = match self.current_check {
+                Some(i) => format!("Check {} of {total}, ", i + 1),
+                None => String::new(),
             };
-            self.current_check = Some(i);
-            self.playhead = self.checks[i].place;
-            self.scroll_to_playhead = true;
+            let (text, color) = match self.unanswered() {
+                0 => (format!("{at}all checked"), SOFT_TEXT),
+                open => (format!("{at}{open} not checked"), CHECK),
+            };
+            ui.colored_label(color, text)
+                .on_hover_text("Overlaps that the app is not sure about");
+        });
+    }
+
+    fn go_to_check(&mut self, next: bool) {
+        let total = self.checks.len();
+        if total == 0 {
+            return;
         }
-        let at = match self.current_check {
-            Some(i) => format!("Check {} of {total}, ", i + 1),
-            None => String::new(),
+        let i = match self.current_check {
+            None if next => 0,
+            Some(i) if next => (i + 1) % total,
+            current => (current.unwrap_or(0) + total - 1) % total,
         };
-        let (text, color) = match self.unanswered() {
-            0 => (format!("{at}all checked"), SOFT_TEXT),
-            open => (format!("{at}{open} not checked"), CHECK),
-        };
-        ui.colored_label(color, text)
-            .on_hover_text("Overlaps that the app is not sure about");
+        self.current_check = Some(i);
+        self.playhead = self.checks[i].place;
+        self.scroll_to_playhead = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -229,42 +245,63 @@ impl TimelineView {
     }
 
     fn show_tools(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        let has_checks = !self.checks.is_empty();
+        let legend = |ui: &mut Ui| {
             let key = |ui: &mut Ui, fill: Color32, stroke: Color32, text: &str| {
-                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 12.0), Sense::hover());
+                const SWATCH: Vec2 = vec2(22.0, 12.0);
+                const GAP: f32 = 6.0;
+                let color = ui.visuals().text_color();
+                let font = TextStyle::Body.resolve(ui.style());
+                let galley = ui.painter().layout_no_wrap(text.into(), font, color);
+                // One space for the key and its text, so that they stay
+                // together when the legend wraps.
+                let width = SWATCH.x + GAP + galley.size().x + 2.0 * GAP;
+                let size = vec2(width, ui.spacing().interact_size.y);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let swatch = Rect::from_min_size(
+                    pos2(rect.left(), rect.center().y - SWATCH.y / 2.0),
+                    SWATCH,
+                );
                 let stroke = Stroke::new(2.0, stroke);
                 ui.painter()
-                    .rect(rect, 2.0, fill, stroke, StrokeKind::Inside);
-                ui.label(text);
-                ui.add_space(8.0);
+                    .rect(swatch, 2.0, fill, stroke, StrokeKind::Inside);
+                let at = pos2(
+                    swatch.right() + GAP,
+                    rect.center().y - galley.size().y / 2.0,
+                );
+                ui.painter().galley(at, galley, color);
             };
-            let (new, repeat) = (Color32::from_gray(190), Color32::from_gray(64));
-            key(ui, new, new, "New footage");
-            key(ui, repeat, repeat, "Repeat of an earlier clip");
-            if !self.checks.is_empty() {
-                key(ui, Color32::TRANSPARENT, CHECK, "Check by eye");
-                key(ui, Color32::TRANSPARENT, CHECKED, "Checked");
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "Fit this moment") {
-                    self.fit_moment();
+            // The repeat key has at least 3:1 contrast with the panel, so that
+            // it is easy to see (WCAG 1.4.11).
+            let (new, repeat) = (Color32::from_gray(190), Color32::from_gray(110));
+            ui.horizontal_wrapped(|ui| {
+                key(ui, new, new, "New footage");
+                key(ui, repeat, repeat, "Repeat of an earlier clip");
+                if has_checks {
+                    key(ui, Color32::TRANSPARENT, CHECK, "Check by eye");
+                    key(ui, Color32::TRANSPARENT, CHECKED, "Checked");
                 }
-                let mut width = self.column_width;
-                let slider = Slider::new(&mut width, MIN_COLUMN_WIDTH..=self.max_column_width)
-                    .logarithmic(true)
-                    .show_value(false);
-                let slider = ui.add(slider);
-                if slider.drag_stopped() {
-                    slider.surrender_focus();
-                }
-                if slider.changed() {
-                    let x = self.x(self.playhead) - self.scroll;
-                    let visible = (0.0..=self.width).contains(&x);
-                    self.zoom(width, if visible { x } else { self.width / 2.0 });
-                }
-                ui.label("Zoom").on_hover_text("Ctrl + mouse wheel");
             });
+        };
+        // The zoom keeps its size in a narrow window, and the legend wraps.
+        Sides::new().shrink_left().show(ui, legend, |ui| {
+            if button(ui, "Fit this moment", "Zoom to show all of this moment") {
+                self.fit_moment();
+            }
+            let mut width = self.column_width;
+            let slider = Slider::new(&mut width, MIN_COLUMN_WIDTH..=self.max_column_width)
+                .logarithmic(true)
+                .show_value(false);
+            let slider = ui.add(slider);
+            if slider.drag_stopped() {
+                slider.surrender_focus();
+            }
+            if slider.changed() {
+                let x = self.x(self.playhead) - self.scroll;
+                let visible = (0.0..=self.width).contains(&x);
+                self.zoom(width, if visible { x } else { self.width / 2.0 });
+            }
+            ui.label("Zoom").on_hover_text("Ctrl + mouse wheel");
         });
     }
 
@@ -272,35 +309,30 @@ impl TimelineView {
         if ui.memory(|memory| memory.focused().is_some()) {
             return;
         }
-        let Place { moment, column } = self.playhead;
-        let last = |moment: usize| self.moments[moment].instants.len() - 1;
-        self.playhead = if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
-            if column < last(moment) {
-                Place {
-                    moment,
-                    column: column + 1,
-                }
-            } else if moment + 1 < self.moments.len() {
-                Place {
-                    moment: moment + 1,
-                    column: 0,
-                }
-            } else {
-                return;
+        let pressed = |key| ui.input(|i| i.key_pressed(key));
+        if pressed(Key::N) || pressed(Key::P) {
+            self.go_to_check(pressed(Key::N));
+            return;
+        }
+        let frames = if ui.input(|i| i.modifiers.shift) {
+            10
+        } else {
+            1
+        };
+        let last = self.moments.len() - 1;
+        self.playhead = if pressed(Key::ArrowRight) {
+            (0..frames).fold(self.playhead, |place, _| self.step(place, true))
+        } else if pressed(Key::ArrowLeft) {
+            (0..frames).fold(self.playhead, |place, _| self.step(place, false))
+        } else if pressed(Key::Home) {
+            Place {
+                moment: 0,
+                column: 0,
             }
-        } else if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
-            if column > 0 {
-                Place {
-                    moment,
-                    column: column - 1,
-                }
-            } else if moment > 0 {
-                Place {
-                    moment: moment - 1,
-                    column: last(moment - 1),
-                }
-            } else {
-                return;
+        } else if pressed(Key::End) {
+            Place {
+                moment: last,
+                column: self.moments[last].instants.len() - 1,
             }
         } else {
             return;
@@ -308,6 +340,35 @@ impl TimelineView {
         let x = self.x(self.playhead) - self.scroll;
         if !(40.0..self.width - 40.0).contains(&x) {
             self.scroll_to_playhead = true;
+        }
+    }
+
+    /// Returns the next or previous column, or `place` at the end.
+    fn step(&self, place: Place, forward: bool) -> Place {
+        let Place { moment, column } = place;
+        let last = |moment: usize| self.moments[moment].instants.len() - 1;
+        if forward && column < last(moment) {
+            Place {
+                moment,
+                column: column + 1,
+            }
+        } else if forward && moment + 1 < self.moments.len() {
+            Place {
+                moment: moment + 1,
+                column: 0,
+            }
+        } else if !forward && column > 0 {
+            Place {
+                moment,
+                column: column - 1,
+            }
+        } else if !forward && moment > 0 {
+            Place {
+                moment: moment - 1,
+                column: last(moment - 1),
+            }
+        } else {
+            place
         }
     }
 
@@ -403,6 +464,11 @@ impl TimelineView {
 
         let size = vec2(self.width, TITLE_HEIGHT + RULER_HEIGHT);
         let (header, header_painter) = ui.allocate_painter(size, Sense::click_and_drag());
+        let header = header.on_hover_text(
+            "Click or drag to move the playhead.\n\
+             ← →: one frame. Shift + ← →: 10 frames.\n\
+             Home, End: the start or the end.",
+        );
         self.use_mouse(ui, &header);
 
         let space = ui.available_height();
@@ -551,7 +617,9 @@ impl TimelineView {
 
     /// Paints a clip. Each picture is the frame at its left edge. The pictures
     /// of all clips in a moment start at the same columns, counted from
-    /// `moment_x`, so that shared frames are above each other.
+    /// `moment_x`, so that shared frames are above each other. A clip that
+    /// starts inside a picture has no frame at its left edge, so that place
+    /// stays empty.
     fn paint_clip(
         &self,
         painter: &Painter,
@@ -586,7 +654,12 @@ impl TimelineView {
             let place = Rect::from_x_y_ranges(x(from)..=x(to), pictures.y_range());
             let frame = clip.frame_at(from);
             let has_frame = clip.columns[frame] == from;
-            if !visible.intersects(place.x_range()) || (columns_per_picture == 1 && !has_frame) {
+            // A clip that is shorter than one picture still shows a frame.
+            let starts_inside = from > column && to < clip.end();
+            if !visible.intersects(place.x_range())
+                || (columns_per_picture == 1 && !has_frame)
+                || starts_inside
+            {
                 continue;
             }
             let (texture, part) = strip.frame(frame);
@@ -661,8 +734,14 @@ impl TimelineView {
 
         let doubtful_index = doubtful_at(&self.checks, moment, self.playhead);
         let area = ui.available_rect_before_wrap();
-        let (name_height, scroll_bar_height, caption_height) = (20.0, 14.0, 24.0);
-        let answer_height = if doubtful_index.is_some() { 40.0 } else { 0.0 };
+        // Two lines under each picture, so that the text of narrow pictures
+        // does not overlap.
+        let (name_height, scroll_bar_height, caption_height) = (34.0, 14.0, 24.0);
+        let answer_height = if doubtful_index.is_some() {
+            ANSWER_HEIGHT
+        } else {
+            0.0
+        };
         // The height does not depend on the other pictures, so the middle one
         // keeps its size. It is as large as fits.
         let middle_aspect = shown.first().map_or(1.0, |c| self.strips[c.clip].aspect());
@@ -704,18 +783,22 @@ impl TimelineView {
                     let stroke = Stroke::new(2.0, check_color(clip));
                     painter.rect_stroke(place, 0.0, stroke, StrokeKind::Inside);
                 }
-                painter.text(
-                    place.center_bottom() + vec2(0.0, 4.0),
-                    Align2::CENTER_TOP,
-                    format!(
-                        "{}   frame {} of {}",
-                        self.timeline.clips[clip.clip].name,
-                        still(clip).frame * strip.step + 1,
-                        strip.frame_count
-                    ),
-                    FontId::proportional(12.0),
-                    SOFT_TEXT,
-                );
+                let frame = still(clip).frame * strip.step + 1;
+                let lines = [
+                    self.timeline.clips[clip.clip].name.clone(),
+                    format!("frame {frame} of {}", strip.frame_count),
+                ];
+                for (line, text) in lines.into_iter().enumerate() {
+                    // Text that is wider than the picture is cut, so that it does
+                    // not overlap the text of the next picture.
+                    let mut job =
+                        LayoutJob::simple_singleline(text, FontId::proportional(12.0), SOFT_TEXT);
+                    job.wrap = TextWrapping::truncate_at_width(width);
+                    let galley = painter.layout_job(job);
+                    let top = place.bottom() + 4.0 + 15.0 * line as f32;
+                    let at = pos2(place.center().x - galley.size().x / 2.0, top);
+                    painter.galley(at, galley, SOFT_TEXT);
+                }
             }
         });
 
@@ -737,15 +820,22 @@ impl TimelineView {
             color,
         );
 
-        let (Some(clip), Some(clip_index)) = (doubtful, doubtful_index) else {
-            return;
-        };
+        if let Some(clip_index) = doubtful_index {
+            self.show_answer(ui, area, clip_index);
+        }
+    }
+
+    /// Shows the answer to a doubtful clip in the moment at the playhead, and
+    /// the buttons that change it.
+    fn show_answer(&mut self, ui: &mut Ui, area: Rect, clip_index: usize) {
+        let index = self.playhead.moment;
+        let clip = &self.moments[index].clips[clip_index];
+        let name = &self.timeline.clips[clip.clip].name;
         let status = match clip.answer {
-            Some(Answer::NotSame) => format!("The video keeps all of {}.", name(clip)),
-            _ => format!("The video leaves out the dimmed part of {}.", name(clip)),
+            Some(Answer::NotSame) => format!("The video keeps all of {name}."),
+            _ => format!("The video leaves out the dimmed part of {name}."),
         };
-        let answer = clip.answer;
-        if let Some(answer) = answer_buttons(ui, area, &status, answer) {
+        if let Some(answer) = answer_buttons(ui, area, &status, clip.answer) {
             self.moments[index].clips[clip_index].answer = Some(answer);
             // An answer can change what later clips repeat, too.
             let first_new = first_new(&self.video(), &self.strips);
@@ -777,24 +867,37 @@ fn doubtful_at(checks: &[Check], moment: &Moment, place: Place) -> Option<usize>
         .or_else(|| (0..moment.clips.len()).find(|&clip| doubtful(clip)))
 }
 
-/// Shows what the video does with a doubtful clip, and the buttons that
-/// change it, centered at the bottom of `area`. Returns the answer if a button
-/// is clicked.
+const ANSWER_BUTTON: Vec2 = vec2(130.0, 30.0);
+const ANSWER_LINE: f32 = 24.0;
+/// The status line, the buttons and the hint.
+const ANSWER_HEIGHT: f32 = 2.0 * ANSWER_LINE + ANSWER_BUTTON.y + 8.0;
+
+/// Shows what the video does with a doubtful clip, the buttons that change
+/// it, and how to compare the frames, centered at the bottom of `area`. Each
+/// is on its own line, so that they fit in a narrow window. Returns the answer
+/// if a button is clicked.
 fn answer_buttons(ui: &mut Ui, area: Rect, status: &str, answer: Option<Answer>) -> Option<Answer> {
-    const BUTTON: Vec2 = vec2(130.0, 30.0);
     const GAP: f32 = 10.0;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(status.into(), FontId::proportional(14.0), SOFT_TEXT);
-    let width = galley.size().x + 2.0 * (GAP + BUTTON.x);
-    let mut x = area.center().x - width / 2.0;
-    let y = area.bottom() - BUTTON.y;
-    ui.painter().galley(
-        pos2(x, y + (BUTTON.y - galley.size().y) / 2.0),
-        galley.clone(),
+    let center = area.center().x;
+    let font = FontId::proportional(14.0);
+    let painter = ui.painter();
+    let status_bottom = area.bottom() - ANSWER_LINE - ANSWER_BUTTON.y - 4.0;
+    painter.text(
+        pos2(center, status_bottom),
+        Align2::CENTER_BOTTOM,
+        status,
+        font.clone(),
         SOFT_TEXT,
     );
-    x += galley.size().x + GAP;
+    painter.text(
+        area.center_bottom(),
+        Align2::CENTER_BOTTOM,
+        "Use ← → to compare the frames",
+        font,
+        SOFT_TEXT,
+    );
+    let mut x = center - ANSWER_BUTTON.x - GAP / 2.0;
+    let y = area.bottom() - ANSWER_LINE - ANSWER_BUTTON.y;
 
     let mut clicked = None;
     for (text, value) in [
@@ -802,12 +905,12 @@ fn answer_buttons(ui: &mut Ui, area: Rect, status: &str, answer: Option<Answer>)
         ("Not the same", Answer::NotSame),
     ] {
         let button = Button::new(text).selected(answer == Some(value));
-        let response = ui.put(Rect::from_min_size(pos2(x, y), BUTTON), button);
+        let response = ui.put(Rect::from_min_size(pos2(x, y), ANSWER_BUTTON), button);
         if response.clicked() {
             response.surrender_focus();
             clicked = Some(value);
         }
-        x += BUTTON.x + GAP;
+        x += ANSWER_BUTTON.x + GAP;
     }
     clicked
 }
@@ -821,10 +924,10 @@ fn check_color(clip: &PlacedClip) -> Color32 {
     }
 }
 
-/// Adds a button, and returns true if it is clicked. The button gives up the
-/// keyboard focus, so that the arrow keys move the playhead again.
-fn button(ui: &mut Ui, text: &str) -> bool {
-    let response = ui.button(text);
+/// Adds a button with a tooltip, and returns true if it is clicked. The button
+/// gives up the keyboard focus, so that the keys move the playhead again.
+fn button(ui: &mut Ui, text: &str, hover: &str) -> bool {
+    let response = ui.button(text).on_hover_text(hover);
     if response.clicked() {
         response.surrender_focus();
     }

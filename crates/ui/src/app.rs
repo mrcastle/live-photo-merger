@@ -4,10 +4,11 @@ use crate::loader::{self, Message};
 use crate::saver;
 use crate::timeline_view::TimelineView;
 use eframe::egui::{
-    self, Align, Align2, Button, CentralPanel, Color32, Context, FontId, Frame, Layout, Margin,
-    Panel, ProgressBar, RichText, Stroke, Ui,
+    self, Align2, Button, CentralPanel, Color32, Context, FontId, Frame, Id, Margin, Modal, Panel,
+    ProgressBar, RichText, Sides, Stroke, Ui,
 };
 use live_photo_merger_core::merge;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
@@ -25,6 +26,8 @@ pub struct App {
     stopping: Vec<saver::Stopping>,
     saved: Option<Saved>,
     error: Option<Problem>,
+    /// A folder to read when the user agrees to clear the check answers.
+    confirm: Option<PathBuf>,
 }
 
 /// Something that failed, to show the user.
@@ -51,7 +54,7 @@ struct Saving {
     total: f64,
     /// Checks that the user did not answer.
     unanswered: usize,
-    /// Clips in the folder.
+    /// Clips that the video has a part of.
     clips: usize,
 }
 
@@ -65,6 +68,8 @@ struct Saved {
 enum Action {
     ChooseFolder,
     Scan(PathBuf),
+    ConfirmScan,
+    CancelConfirm,
     Cancel,
     CloseError,
     Save,
@@ -91,6 +96,7 @@ impl App {
             stopping: Vec::new(),
             saved: None,
             error: None,
+            confirm: None,
         };
         if let Some(folder) = folder {
             app.scan(ctx, folder);
@@ -98,7 +104,19 @@ impl App {
         app
     }
 
+    /// Reads a folder, after the user agrees to clear the answers, if there are
+    /// any. A new timeline has no answers.
+    fn ask_to_scan(&mut self, ctx: &Context, folder: PathBuf) {
+        let answered = self.open.as_ref().map_or(0, |(_, view)| view.answered());
+        if answered > 0 {
+            self.confirm = Some(folder);
+        } else {
+            self.scan(ctx, folder);
+        }
+    }
+
     fn scan(&mut self, ctx: &Context, folder: PathBuf) {
+        self.confirm = None;
         self.error = None;
         self.saved = None;
         self.scan = Some(Scan {
@@ -196,14 +214,16 @@ impl App {
         if !is_mp4 {
             output.as_mut_os_string().push(".mp4");
         }
+        let parts = view.video();
+        let clips: HashSet<usize> = parts.iter().map(|part| part.clip).collect();
         self.saving = Some(Saving {
-            saver: saver::start(ctx.clone(), view.video(), output.clone()),
+            clips: clips.len(),
+            saver: saver::start(ctx.clone(), parts, output.clone()),
             output,
             started: Instant::now(),
             done: 0.0,
             total: 0.0,
             unanswered: view.unanswered(),
-            clips: view.clip_count(),
         });
     }
 
@@ -217,10 +237,16 @@ impl App {
                     dialog = dialog.set_directory(folder);
                 }
                 if let Some(folder) = dialog.pick_folder() {
+                    self.ask_to_scan(ctx, folder);
+                }
+            }
+            Action::Scan(folder) => self.ask_to_scan(ctx, folder),
+            Action::ConfirmScan => {
+                if let Some(folder) = self.confirm.take() {
                     self.scan(ctx, folder);
                 }
             }
-            Action::Scan(folder) => self.scan(ctx, folder),
+            Action::CancelConfirm => self.confirm = None,
             Action::Cancel => self.scan = None,
             Action::CloseError => self.error = None,
             Action::Save => self.save(ctx, frame),
@@ -240,6 +266,12 @@ impl eframe::App for App {
         let saving = self.saving.take().map(|saving| saving.saver.cancel());
         for stopping in self.stopping.drain(..).chain(saving) {
             stopping.wait();
+        }
+        // The window stays open after this until the scan's workers finish,
+        // which can take many seconds. A scan writes nothing, so ending the
+        // process here loses nothing.
+        if self.scan.is_some() {
+            std::process::exit(0);
         }
     }
 
@@ -263,6 +295,11 @@ impl eframe::App for App {
             show_start(ui)
         };
 
+        if self.confirm.is_some() {
+            if let Some((_, view)) = &self.open {
+                action = show_confirm(&ctx, view.answered()).or(action);
+            }
+        }
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             show_drop_hint(ui);
         }
@@ -491,11 +528,15 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
     let mut action = None;
     let frame = Frame::side_top_panel(ui.style()).inner_margin(10);
     Panel::top("header").frame(frame).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(folder_name(folder)).strong())
-                .on_hover_text(folder.display().to_string());
-            view.show_summary(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        // The buttons keep their size in a narrow window, and the text is cut.
+        Sides::new().shrink_left().truncate().show(
+            ui,
+            |ui| {
+                ui.label(RichText::new(folder_name(folder)).strong())
+                    .on_hover_text(folder.display().to_string());
+                view.show_summary(ui);
+            },
+            |ui| {
                 let rescan = ui.button("Rescan").on_hover_text("Read this folder again");
                 if rescan.clicked() {
                     action = Some(Action::Scan(folder.to_owned()));
@@ -506,12 +547,43 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
                 if ui.add(primary_button("Save video…")).clicked() {
                     action = Some(Action::Save);
                 }
-                ui.add_space(12.0);
-                view.show_check_buttons(ui);
-            });
-        });
+            },
+        );
+        view.show_checks(ui);
     });
     view.show(ui);
+    action
+}
+
+/// Asks before a new timeline clears the answers. `answered` is the number of
+/// answers.
+fn show_confirm(ctx: &Context, answered: usize) -> Option<Action> {
+    let mut action = None;
+    let modal = Modal::new(Id::unique("confirm")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new("Clear your answers?").size(18.0).strong());
+        ui.add_space(8.0);
+        let answers = if answered == 1 {
+            "your answer to 1 check".into()
+        } else {
+            format!("your answers to {answered} checks")
+        };
+        ui.label(format!(
+            "Reading a folder makes a new timeline. This clears {answers}."
+        ));
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            if ui.button("Clear and read").clicked() {
+                action = Some(Action::ConfirmScan);
+            }
+            if ui.button("Cancel").clicked() {
+                action = Some(Action::CancelConfirm);
+            }
+        });
+    });
+    if modal.should_close() && action.is_none() {
+        action = Some(Action::CancelConfirm);
+    }
     action
 }
 
