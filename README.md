@@ -222,7 +222,7 @@ The Clippy `pedantic` group is on. Fix a warning, or allow the lint with a reaso
 
 ### Tests
 
-The tests do not need real clips. The unit tests use made-up data. The end-to-end tests make short clips with ffmpeg, with a known overlap, and run the program on them. They need an ffmpeg build with the `libx264` encoder.
+The tests do not need real clips. The unit tests use made-up data. The end-to-end tests make short clips with ffmpeg, with a known overlap, and run the program on them. The UI tests make clips in the same way, open them in the app, and use [egui_kittest](https://docs.rs/egui_kittest) to click buttons and press keys. The end-to-end tests and the UI tests need an ffmpeg build with the `libx264` encoder.
 
 Do not put names, dates or footage from real clips in a test.
 

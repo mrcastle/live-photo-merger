@@ -7,3 +7,6 @@ pub mod merge;
 pub mod picture;
 pub mod probe;
 pub mod timeline;
+
+#[cfg(feature = "test-utils")]
+pub mod test_clips;
