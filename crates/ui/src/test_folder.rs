@@ -16,6 +16,7 @@ const TIMEOUT: Duration = Duration::from_mins(1);
 /// Generates two clips of 90 frames. The second starts 2 s into the first, so
 /// they share 30 frames. The second is saved with loss, as a phone does, so its
 /// shared frames only look the same, and the app asks the user to check them.
+/// The folder also has a file that is not a clip.
 pub fn with_one_check() -> TempDir {
     // A long name with spaces, as a folder of imported clips can have. A
     // narrow window has no space for all of it.
@@ -31,12 +32,15 @@ pub fn with_one_check() -> TempDir {
         ..TestClip::default()
     }
     .generate(&folder.path().join("second.MOV"));
+    // A file that the app cannot read adds the list of skipped files to the
+    // layout.
+    std::fs::write(folder.path().join("broken.MOV"), "not a video").unwrap();
     folder
 }
 
 /// Reads a folder with the loader of the app.
 pub fn load(ctx: &Context, folder: &Path) -> Library {
-    let messages = loader::start(ctx.clone(), folder.to_owned());
+    let (messages, _) = loader::start(ctx.clone(), folder.to_owned());
     for message in &messages {
         match message {
             Message::Progress { .. } => {}

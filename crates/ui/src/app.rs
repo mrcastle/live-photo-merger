@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(76, 194, 173);
@@ -27,6 +27,8 @@ pub struct App {
     saving: Option<Saving>,
     /// Cancelled saves that may still be stopping ffmpeg.
     stopping: Vec<saver::Stopping>,
+    /// Cancelled scans whose workers may still be reading files.
+    cancelled: Vec<JoinHandle<()>>,
     saved: Option<Saved>,
     error: Option<Problem>,
     /// A folder to read when the user agrees to clear the check answers.
@@ -45,6 +47,7 @@ struct Problem {
 struct Scan {
     folder: PathBuf,
     messages: Receiver<Message>,
+    thread: JoinHandle<()>,
     started: Instant,
     done: usize,
     total: usize,
@@ -100,6 +103,7 @@ impl App {
             scan: None,
             saving: None,
             stopping: Vec::new(),
+            cancelled: Vec::new(),
             saved: None,
             error: None,
             confirm: None,
@@ -126,13 +130,22 @@ impl App {
         self.confirm = None;
         self.error = None;
         self.saved = None;
+        self.cancel_scan();
+        let (messages, thread) = loader::start(ctx.clone(), folder.clone());
         self.scan = Some(Scan {
-            messages: loader::start(ctx.clone(), folder.clone()),
+            messages,
+            thread,
             folder,
             started: Instant::now(),
             done: 0,
             total: 0,
         });
+    }
+
+    fn cancel_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            self.cancelled.push(scan.thread);
+        }
     }
 
     fn receive(&mut self, ctx: &Context) {
@@ -252,14 +265,22 @@ impl App {
         });
     }
 
-    /// Hides the window at once, and ends the process when a save has stopped
-    /// and removed its partial files. ffmpeg can take seconds to stop, and a
+    /// Lets the window close as usual when no work runs. Otherwise hides the
+    /// window at once, and ends the process when a save has stopped and
+    /// removed its partial files. ffmpeg can take seconds to stop, and a
     /// window that waits for it is "Not responding" on Windows.
     ///
     /// Ending the process also stops a scan, even a cancelled one, whose
     /// workers would otherwise keep the window open until they finish their
     /// files. A scan writes nothing, so nothing is lost.
     fn close(&mut self, ctx: &Context) {
+        let working = self.scan.is_some()
+            || self.saving.is_some()
+            || self.stopping.iter().any(|stopping| !stopping.is_finished())
+            || self.cancelled.iter().any(|scan| !scan.is_finished());
+        if !working {
+            return;
+        }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         let Some(exit) = self.exit.take() else {
@@ -295,7 +316,7 @@ impl App {
                 }
             }
             Action::CancelConfirm => self.confirm = None,
-            Action::Cancel => self.scan = None,
+            Action::Cancel => self.cancel_scan(),
             Action::CloseError => self.error = None,
             Action::Save => self.save(ctx, frame),
             Action::CancelSave => {
@@ -318,6 +339,7 @@ impl eframe::App for App {
         self.receive(&ctx);
         self.receive_save();
         self.stopping.retain(|stopping| !stopping.is_finished());
+        self.cancelled.retain(|scan| !scan.is_finished());
 
         let mut action = if let Some(scan) = &self.scan {
             show_scan(ui, scan)
@@ -667,6 +689,7 @@ mod tests {
     use egui::{accesskit::Role, Key, Pos2, Rect, ViewportEvent, ViewportId};
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::Harness;
+    use live_photo_merger_core::picture::FilmStrip;
     use live_photo_merger_core::test_clips::TestClip;
     use std::sync::{Arc, Mutex};
 
@@ -744,6 +767,13 @@ mod tests {
         let mut harness =
             test_folder::harness(1100.0).build_eframe(|cc| App::new(&cc.egui_ctx, None));
         let ctx = harness.ctx.clone();
+        // A page has a row of frames of a 16:9 clip at the strip height.
+        let page_width = FilmStrip::COLUMNS * (loader::STRIP_HEIGHT * 16).div_ceil(9);
+        let limit = ctx.input(|i| i.max_texture_side);
+        assert!(
+            limit < page_width,
+            "the harness allows textures of {limit} pixels, so the loader does not fail"
+        );
         harness.state_mut().scan(&ctx, folder.path().to_owned());
         test_folder::wait_for(&mut harness, "the end of the scan", |app| {
             app.scan.is_none()
@@ -759,6 +789,55 @@ mod tests {
         let entries = entries.map(|entry| entry.unwrap());
         let ours = entries.filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix));
         ours.map(|entry| entry.path()).collect()
+    }
+
+    /// Asks the app to close the window, as the close button does. Returns the
+    /// commands of the frame, and how long the frame took.
+    fn request_close(harness: &mut Harness<'_, App>) -> (Vec<ViewportCommand>, Duration) {
+        let root = harness.input_mut().viewports.entry(ViewportId::ROOT);
+        root.or_default().events.push(ViewportEvent::Close);
+        let started = Instant::now();
+        harness.step();
+        let frame = started.elapsed();
+        let output = &harness.output().viewport_output[&ViewportId::ROOT];
+        (output.commands.clone(), frame)
+    }
+
+    #[test]
+    fn a_close_with_no_work_closes_the_window_as_usual() {
+        let folder = test_folder::with_one_check();
+        let mut harness = open(1100.0, folder.path());
+        // So that a close that ends the process cannot end the test run.
+        harness.state_mut().exit = Some(Box::new(|| {}));
+        let (commands, _) = request_close(&mut harness);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+        assert!(harness.state().exit.is_some(), "the app ended the process");
+    }
+
+    #[test]
+    fn a_close_after_a_cancelled_scan_ends_the_process() {
+        let folder = test_folder::with_one_check();
+        let mut harness =
+            test_folder::harness(1100.0).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        test_folder::use_app_texture_limit(&mut harness);
+        let ended = Arc::new(Mutex::new(false));
+        let exit = {
+            let ended = Arc::clone(&ended);
+            move || *ended.lock().unwrap() = true
+        };
+        harness.state_mut().exit = Some(Box::new(exit));
+        let ctx = harness.ctx.clone();
+        harness.state_mut().scan(&ctx, folder.path().to_owned());
+        // The workers run ffmpeg on each clip, which takes much longer than
+        // this, so they still read when the window closes.
+        harness.state_mut().cancel_scan();
+
+        let (commands, _) = request_close(&mut harness);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(commands.contains(&ViewportCommand::Visible(false)));
+        test_folder::wait_for(&mut harness, "the end of the process", |_| {
+            *ended.lock().unwrap()
+        });
     }
 
     #[test]
@@ -797,22 +876,18 @@ mod tests {
         let ctx = harness.ctx.clone();
         harness.state_mut().start_save(&ctx, output.clone());
         test_folder::wait_for(&mut harness, "the save to encode", |_| {
+            // A save that ends removes its work folder, maybe after the list.
             let segments = work_folders()
                 .into_iter()
-                .flat_map(|f| std::fs::read_dir(f).unwrap());
+                .filter_map(|f| std::fs::read_dir(f).ok())
+                .flatten();
             segments.count() > 0
         });
 
-        let root = harness.input_mut().viewports.entry(ViewportId::ROOT);
-        root.or_default().events.push(ViewportEvent::Close);
-        let started = Instant::now();
-        harness.step();
-        let frame = started.elapsed();
-        assert!(
-            frame < Duration::from_millis(500),
-            "the close took {frame:?}"
-        );
-        let commands = &harness.output().viewport_output[&ViewportId::ROOT].commands;
+        let (commands, frame) = request_close(&mut harness);
+        // Much less than the seconds that ffmpeg takes to stop, with time for
+        // the other tests that run at the same time.
+        assert!(frame < Duration::from_secs(1), "the close took {frame:?}");
         assert!(commands.contains(&ViewportCommand::CancelClose));
         assert!(commands.contains(&ViewportCommand::Visible(false)));
 

@@ -162,8 +162,9 @@ impl TimelineView {
     pub fn show_status(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
         // The buttons come first, so that they stay in place when the text
-        // changes.
-        ui.horizontal(|ui| {
+        // changes. The row wraps, because a narrow window cannot hold all of
+        // it on one line.
+        ui.horizontal_wrapped(|ui| {
             self.show_checks(ui);
             self.show_summary(ui);
         });
