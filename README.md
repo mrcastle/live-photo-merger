@@ -1,14 +1,18 @@
 # live-photo-merger
 
-Command line tool for iPhone Live Photo video clips (`.MOV`). It does two things:
+For iPhone Live Photos that are imported to a PC. Finds Live Photo clips (`.MOV`) that overlap, and merges the clips into one video in the order of capture. The video has each moment one time: footage that repeats an earlier clip is left out. There are two programs:
 
-1. It finds clips that overlap, and prints a report.
-2. It merges all clips into one video, in the order of capture.
+- A desktop app that shows all clips on one timeline, lines up the clips that overlap, marks the footage that repeats, and saves the video.
+- A command line tool that prints a report and saves the video.
+
+![Desktop app with two overlapping clips on one timeline, a preview of the shared frame, and an overlap to check by eye](assets/timeline.png)
+
+The clips in the picture are generated.
 
 ## Requirements
 
-- Rust and Cargo. The tool is tested with Rust 1.100.
-- FFmpeg, with `ffmpeg` and `ffprobe` on `PATH`. The tool stops with an error if they are not found.
+- Rust and Cargo. The programs are tested with Rust 1.100.
+- FFmpeg, with `ffmpeg` and `ffprobe` on `PATH`. The programs show an error if they are not found.
 
 ## Build
 
@@ -16,9 +20,61 @@ Command line tool for iPhone Live Photo video clips (`.MOV`). It does two things
 cargo build --release
 ```
 
-The binary is `target/release/live-photo-merger`. The examples below use `cargo run --release -p live-photo-merger --`, which builds and runs the tool.
+The programs are `live-photo-merger-ui` (desktop app) and `live-photo-merger` (command line tool), in `target/release/`. The examples below use `cargo run`, which builds and runs a program.
 
-## Use
+## Desktop app
+
+```
+cargo run --release -p live-photo-merger-ui
+```
+
+Click "Open folder…", or drop a folder on the window. You can also give the folder when you start the app:
+
+```
+cargo run --release -p live-photo-merger-ui -- <FOLDER>
+```
+
+The app shows how many clips it has read and about how much time is left. "Cancel" stops it.
+
+### The timeline
+
+- All clips are in merge order on one timeline. A gap of one minute or more has a label, for example "13 min later".
+- Each frame has one column. Frames that clips share are in the same column. All columns have the same width, also when the time between frames is not the same.
+- At full zoom, every frame is next to the one before it. At a lower zoom, a picture covers several columns and shows the frame at its left edge.
+- Clips that overlap are on separate rows.
+- Bright footage is new. Dim footage repeats an earlier clip.
+- An orange outline marks an overlap that you must check by eye. "Previous" and "Next", or the P and N keys, go to these overlaps. The app does not mark a weak match if the clip also has a sure match with an earlier clip, so it can show fewer overlaps to check than the report.
+
+The playhead is always on one frame. The top of the window shows that frame for each clip that contains it, with the frame number. The earliest clip is always in the middle, and the others are to the right and to the left.
+
+| To do this | Do this |
+|---|---|
+| Move the playhead | Click or drag on the timeline. The left and right arrow keys move it by one frame. Shift and an arrow key move it by 10 frames. Home and End move it to the start or the end. |
+| See more clips in the preview | Use the mouse wheel on the preview, or drag it. It centers again when the playhead moves. |
+| Move along the timeline | Use the mouse wheel, or click or drag on the overview bar. |
+| Zoom | Use the slider, or Ctrl + mouse wheel. "Fit this moment" fits the clips at the playhead. |
+| Make the rows higher | Drag the line above the timeline. |
+
+### Check an overlap
+
+When the playhead is on an overlap to check, the preview shows two buttons:
+
+- "Same footage": the video leaves out the dimmed part of the clip.
+- "Not the same": the overlap is not real. The video keeps all of the clip, and the clip is no longer dimmed. The place of the clip is then not sure, so it makes footage of a later clip a repeat only if the two clips match directly.
+
+To compare the clips, move the playhead through the overlap with the arrow keys. One frame is not sufficient in a still scene, because many frames look the same.
+
+If you do not answer, the video leaves out the dimmed part. A checked overlap has a grey outline. The header shows how many overlaps are not checked.
+
+"Rescan", "Open folder…" and a dropped folder make a new timeline, which has no answers. If you have answered a check, the app asks before it reads the folder.
+
+### Save the video
+
+Click "Save video…". The Save dialog opens in the folder above the clip folder, with a name that has the time of the save, for example `live-photos-2026-12-14_153000.mp4`.
+
+The app shows how much of the video is saved and about how much time is left. "Cancel" stops the save and leaves no file. At the end, "Show in folder" opens the folder of the video.
+
+## Command line tool
 
 ### Report only
 
@@ -40,7 +96,9 @@ cargo run --release -p live-photo-merger -- --input <FOLDER> --report --json
 cargo run --release -p live-photo-merger -- --input <FOLDER> --output <FOLDER>
 ```
 
-This prints the report, then writes `merged_livephotos.mp4` to the output folder. An existing file with that name is replaced. The merge copies the video and audio streams; it does not re-encode.
+This prints the report, then saves the video in the output folder, with a name that has the time of the save. The video leaves out the footage that repeats. For overlaps to check by eye, it uses the measured offset, as the app does when you do not answer.
+
+Ctrl+C stops the save and leaves no file. The exit code is then 130.
 
 ### Options
 
@@ -67,7 +125,7 @@ The text report has these sections:
 | Summary | Clip count, time span, overlap groups, and match strength counts. |
 | Timeline | All clips in merge order. Overlapping clips are shown as a group, with the start of each clip in seconds from the start of the group. |
 | Check these overlaps | Overlaps that you must check by eye. See "Match strength". |
-| Not Live Photos | Clips with no Live Photo tag. The merge keeps them. |
+| Not Live Photos | Clips with no Live Photo tag. The merge uses them. |
 | Save time used | Clips with no `creationdate` tag. Their order can be wrong. |
 | Skipped | Files that ffprobe could not read, and why. |
 
@@ -88,13 +146,15 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 3. **Frame match.** ffmpeg decodes each candidate clip to 48 × 27 grey frames. Two frames match if their mean pixel difference is 1.0 or less. The offset that most matching frames agree on is the start of the second clip, relative to the first.
 4. **Groups.** Clips that are joined by overlaps form a group. In a group, the clips are in the order of their measured start.
 5. **Merge order.** Clips are in order of capture time. Each group is in its measured order.
+6. **Video.** Each clip starts at its first frame that no earlier clip of its group has. A clip with no new frame is left out. ffmpeg cuts each clip at that frame and encodes it again, because a cut without encoding can only be at a key frame. The clips are turned upright and fitted to the most common picture size, with black bars if necessary. All clips get limited colour range and BT.709 colour, because the video has one set of colour tags for all clips. The frame rate stays variable, so no frame is added. The video is H.264 (CRF 18) with AAC audio. Clips with no audio get silence.
 
 ## Limits
 
-- The merge joins whole clips. Footage that two clips share is in the merged video two times.
+- If the offset of an overlap is wrong, the video can lose or repeat a frame or more at that place. Check the overlaps that the app marks. You cannot move a clip by hand.
 - The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
-- A file name with an apostrophe (`'`) causes the merge to fail.
-- A report decodes every candidate clip. For about 100 clips this takes 1 to 2 minutes.
+- Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC. The save encodes the video again: about 4 minutes for 85 clips (3.5 minutes of video).
+- For a video of more than 2048 frames (about 1 minute), the app shows every second frame, every third, and so on.
+- A screen reader can read the buttons, but not the timeline, the preview or the check text.
 
 ## Local folders
 
@@ -117,11 +177,21 @@ crates/
     src/probe.rs      folder scan and clip metadata from ffprobe
     src/frames.rs     frame decode with ffmpeg, and frame comparison
     src/timeline.rs   candidate pairs, frame match, match strength, groups, merge order
-    src/merge.rs      merge with the ffmpeg concat demuxer
+    src/merge.rs      the parts of the video, and the save with ffmpeg
+    src/picture.rs    colour film strips and still frames
+    src/ffmpeg.rs     runs ffmpeg and ffprobe
   cli/              live-photo-merger: the command line tool
     src/main.rs       arguments and the run steps
     src/report.rs     text and JSON report
     tests/            end-to-end tests of the program
+  ui/               live-photo-merger-ui: the desktop app (egui)
+    src/main.rs       window setup
+    src/app.rs        start, progress, save and error screens
+    src/loader.rs     background reading of a folder
+    src/moments.rs    place of each clip on the timeline
+    src/timeline_view.rs  timeline, overview, preview and check answers
+    src/stills.rs     sharp frames for the preview
+    src/saver.rs      background save of the video
 ```
 
 Rules:

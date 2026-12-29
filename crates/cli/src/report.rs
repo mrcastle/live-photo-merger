@@ -85,10 +85,7 @@ fn write_text(
     write_section(out, "Skipped", &skipped)?;
 
     if !timeline.groups.is_empty() {
-        writeln!(
-            out,
-            "\nThe merge joins whole clips, so it repeats the footage that overlaps."
-        )?;
+        writeln!(out, "\nThe merge leaves out the footage that repeats.")?;
     }
     Ok(())
 }

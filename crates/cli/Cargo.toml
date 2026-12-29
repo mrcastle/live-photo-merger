@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 live-photo-merger-core.workspace = true
+chrono.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
