@@ -16,6 +16,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(76, 194, 173);
+/// The size of the window when it opens.
+pub const WIDTH: f32 = 1100.0;
+pub const HEIGHT: f32 = 760.0;
 /// The narrowest window that the layout fits.
 pub const MIN_WIDTH: f32 = 640.0;
 
@@ -686,7 +689,7 @@ fn folder_name(folder: &Path) -> String {
 mod tests {
     use super::*;
     use crate::test_folder;
-    use egui::{accesskit::Role, Key, Pos2, Rect, ViewportEvent, ViewportId};
+    use egui::{accesskit::Role, Key, Rect, ViewportEvent, ViewportId};
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use egui_kittest::Harness;
     use live_photo_merger_core::picture::FilmStrip;
@@ -735,7 +738,7 @@ mod tests {
     #[test]
     fn a_rescan_asks_before_it_clears_the_answers() {
         let folder = test_folder::with_one_check();
-        let mut harness = open(1100.0, folder.path());
+        let mut harness = open(WIDTH, folder.path());
         harness.key_press(Key::N);
         harness.run_ok();
         harness.get_by_label("Same footage").click();
@@ -765,7 +768,7 @@ mod tests {
         // Without the texture limit of the app, the loader panics on the first
         // page of a film strip.
         let mut harness =
-            test_folder::harness(1100.0).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+            test_folder::harness(WIDTH).build_eframe(|cc| App::new(&cc.egui_ctx, None));
         let ctx = harness.ctx.clone();
         // A page has a row of frames of a 16:9 clip at the strip height.
         let page_width = FilmStrip::COLUMNS * (loader::STRIP_HEIGHT * 16).div_ceil(9);
@@ -806,7 +809,7 @@ mod tests {
     #[test]
     fn a_close_with_no_work_closes_the_window_as_usual() {
         let folder = test_folder::with_one_check();
-        let mut harness = open(1100.0, folder.path());
+        let mut harness = open(WIDTH, folder.path());
         // So that a close that ends the process cannot end the test run.
         harness.state_mut().exit = Some(Box::new(|| {}));
         let (commands, _) = request_close(&mut harness);
@@ -818,7 +821,7 @@ mod tests {
     fn a_close_after_a_cancelled_scan_ends_the_process() {
         let folder = test_folder::with_one_check();
         let mut harness =
-            test_folder::harness(1100.0).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+            test_folder::harness(WIDTH).build_eframe(|cc| App::new(&cc.egui_ctx, None));
         test_folder::use_app_texture_limit(&mut harness);
         let ended = Arc::new(Mutex::new(false));
         let exit = {
@@ -857,7 +860,7 @@ mod tests {
             ..TestClip::default()
         }
         .generate(&folder.path().join("second.MOV"));
-        let mut harness = open(1100.0, folder.path());
+        let mut harness = open(WIDTH, folder.path());
 
         // Records whether the save had removed its files when the process
         // would end.
@@ -899,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn the_controls_and_text_fit_the_narrowest_window() {
+    fn the_controls_and_text_fit_every_window_width() {
         let folder = test_folder::with_one_check();
         let mut harness = open(MIN_WIDTH, folder.path());
         // The answer buttons show only on a check.
@@ -907,7 +910,21 @@ mod tests {
         harness.run_ok();
         harness.get_by_label("Same footage");
 
-        let window = Rect::from_min_size(Pos2::ZERO, egui::vec2(MIN_WIDTH, 760.0));
+        // Text that wraps can fail at a width between the narrowest and the
+        // one that the window opens with.
+        let mut width = MIN_WIDTH;
+        while width <= WIDTH {
+            harness.set_size(egui::vec2(width, HEIGHT));
+            harness.run_ok();
+            assert_fits(&harness, width);
+            width += 20.0;
+        }
+    }
+
+    /// Asserts that each control and text is in the window, and that none
+    /// covers another.
+    fn assert_fits(harness: &Harness<'_, App>, width: f32) {
+        let window = harness.ctx.content_rect();
         let shown: Vec<(String, Rect)> = harness
             .root()
             .children_recursive()
@@ -921,11 +938,12 @@ mod tests {
             })
             .collect();
         for (i, (item, rect)) in shown.iter().enumerate() {
-            assert!(window.contains_rect(*rect), "{item} is outside the window");
+            let outside = !window.contains_rect(*rect);
+            assert!(!outside, "at {width} px, {item} is outside the window");
             for (other, other_rect) in &shown[i + 1..] {
                 let shared = rect.intersect(*other_rect);
                 let overlaps = shared.width() > 0.0 && shared.height() > 0.0;
-                assert!(!overlaps, "{item} overlaps {other}");
+                assert!(!overlaps, "at {width} px, {item} overlaps {other}");
             }
         }
     }

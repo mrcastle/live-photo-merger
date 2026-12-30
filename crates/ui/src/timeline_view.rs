@@ -9,7 +9,7 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     pos2, vec2, Align2, Button, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Key,
     Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape, Sides,
-    Slider, Stroke, StrokeKind, TextStyle, Ui, Vec2,
+    Slider, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, Vec2,
 };
 use live_photo_merger_core::merge::{self, Part};
 use live_photo_merger_core::probe::Skipped;
@@ -163,8 +163,10 @@ impl TimelineView {
         ui.add_space(6.0);
         // The buttons come first, so that they stay in place when the text
         // changes. The row wraps, because a narrow window cannot hold all of
-        // it on one line.
+        // it on one line. Each text moves to the next line as a whole, so
+        // that no phrase breaks.
         ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
             self.show_checks(ui);
             self.show_summary(ui);
         });
@@ -1070,7 +1072,7 @@ mod tests {
                 view.show(ui);
             }
         };
-        let mut harness = test_folder::harness(1100.0).build_ui_state(show, None);
+        let mut harness = test_folder::harness(crate::app::WIDTH).build_ui_state(show, None);
         test_folder::use_app_texture_limit(&mut harness);
         let folder = test_folder::with_one_check();
         let ctx = harness.ctx.clone();

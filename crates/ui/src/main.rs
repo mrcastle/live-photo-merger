@@ -21,7 +21,7 @@ fn main() -> eframe::Result {
     let folder = std::env::args_os().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_inner_size([1100.0, 760.0])
+            .with_inner_size([app::WIDTH, app::HEIGHT])
             .with_min_inner_size([app::MIN_WIDTH, 400.0]),
         ..Default::default()
     };

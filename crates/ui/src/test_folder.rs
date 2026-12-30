@@ -1,6 +1,7 @@
 //! Real clips and the app's real loader, for the UI tests. The tests need
 //! ffmpeg with the libx264 encoder, and fail without it.
 
+use crate::app;
 use crate::loader::{self, Library, Message};
 use eframe::egui::{vec2, Context};
 use egui_kittest::{Harness, HarnessBuilder};
@@ -51,13 +52,13 @@ pub fn load(ctx: &Context, folder: &Path) -> Library {
     panic!("the loader stopped without a result");
 }
 
-/// Returns a harness builder with the size of a window.
+/// Returns a harness builder with the height of the app's window.
 pub fn harness<State>(width: f32) -> HarnessBuilder<State> {
     // The harness has only egui's own fonts, which have no arrows for the
     // compare hint.
     Harness::builder()
         .allow_missing_glyphs()
-        .with_size(vec2(width, 760.0))
+        .with_size(vec2(width, app::HEIGHT))
 }
 
 /// Gives the harness the largest texture of the app. eframe's wgpu renderer
