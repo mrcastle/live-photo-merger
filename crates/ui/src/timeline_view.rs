@@ -9,7 +9,7 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     pos2, vec2, Align2, Button, CentralPanel, Color32, Context, CursorIcon, FontId, Frame, Key,
     Painter, Panel, Pos2, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape, Sides,
-    Slider, Stroke, StrokeKind, TextStyle, Ui, Vec2,
+    Slider, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, Vec2,
 };
 use live_photo_merger_core::merge::{self, Part};
 use live_photo_merger_core::probe::Skipped;
@@ -129,23 +129,6 @@ impl TimelineView {
         }
     }
 
-    pub fn show_summary(&self, ui: &mut Ui) {
-        let overlapping = self.moments.iter().filter(|m| m.clips.len() > 1).count();
-        ui.label(format!(
-            "{}, {} with overlaps",
-            count(self.timeline.clips.len(), "clip"),
-            count(overlapping, "moment"),
-        ));
-        if !self.skipped.is_empty() {
-            let text = format!("{} not read", count(self.skipped.len(), "file"));
-            ui.menu_button(RichText::new(text).color(CHECK), |ui| {
-                for skipped in &self.skipped {
-                    ui.label(format!("{}: {}", skipped.file, skipped.reason));
-                }
-            });
-        }
-    }
-
     /// Returns the parts of the video, with the user's answers.
     pub fn video(&self) -> Vec<Part> {
         let times: Vec<&[f64]> = self.times.iter().map(Vec::as_slice).collect();
@@ -173,34 +156,61 @@ impl TimelineView {
         self.checks.len() - self.unanswered()
     }
 
-    /// Adds a row with the buttons that go to the checks, and how many are not
-    /// checked. Adds nothing if there are no checks.
-    pub fn show_checks(&mut self, ui: &mut Ui) {
+    /// Adds a row with the buttons that go to the checks and how many are not
+    /// checked, if there are checks, and then the number of clips. The header
+    /// above has no space for these in a narrow window.
+    pub fn show_status(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        // The buttons come first, so that they stay in place when the text
+        // changes. The row wraps, because a narrow window cannot hold all of
+        // it on one line. Each text moves to the next line as a whole, so
+        // that no phrase breaks.
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            self.show_checks(ui);
+            self.show_summary(ui);
+        });
+    }
+
+    fn show_checks(&mut self, ui: &mut Ui) {
         let total = self.checks.len();
         if total == 0 {
             return;
         }
-        ui.add_space(6.0);
-        // The buttons come first, so that they stay in place when the text
-        // changes.
-        ui.horizontal(|ui| {
-            if button(ui, "Previous", "Go to the previous check (P)") {
-                self.go_to_check(false);
-            }
-            if button(ui, "Next", "Go to the next check (N)") {
-                self.go_to_check(true);
-            }
-            let at = match self.current_check {
-                Some(i) => format!("Check {} of {total}, ", i + 1),
-                None => String::new(),
-            };
-            let (text, color) = match self.unanswered() {
-                0 => (format!("{at}all checked"), SOFT_TEXT),
-                open => (format!("{at}{open} not checked"), CHECK),
-            };
-            ui.colored_label(color, text)
-                .on_hover_text("Overlaps that the app is not sure about");
-        });
+        if button(ui, "Previous", "Go to the previous check (P)") {
+            self.go_to_check(false);
+        }
+        if button(ui, "Next", "Go to the next check (N)") {
+            self.go_to_check(true);
+        }
+        let at = match self.current_check {
+            Some(i) => format!("Check {} of {total}, ", i + 1),
+            None => String::new(),
+        };
+        let (text, color) = match self.unanswered() {
+            0 => (format!("{at}all checked"), SOFT_TEXT),
+            open => (format!("{at}{open} not checked"), CHECK),
+        };
+        ui.colored_label(color, text)
+            .on_hover_text("Overlaps that the app is not sure about");
+        ui.separator();
+    }
+
+    fn show_summary(&self, ui: &mut Ui) {
+        let overlapping = self.moments.iter().filter(|m| m.clips.len() > 1).count();
+        ui.label(format!(
+            "{}, {} with overlaps",
+            count(self.timeline.clips.len(), "clip"),
+            count(overlapping, "moment"),
+        ));
+        if !self.skipped.is_empty() {
+            let text = format!("{} not read", count(self.skipped.len(), "file"));
+            ui.menu_button(RichText::new(text).color(CHECK), |ui| {
+                for skipped in &self.skipped {
+                    ui.label(format!("{}: {}", skipped.file, skipped.reason));
+                }
+            });
+        }
     }
 
     fn go_to_check(&mut self, next: bool) {
@@ -301,7 +311,9 @@ impl TimelineView {
                 let visible = (0.0..=self.width).contains(&x);
                 self.zoom(width, if visible { x } else { self.width / 2.0 });
             }
-            ui.label("Zoom").on_hover_text("Ctrl + mouse wheel");
+            let label = ui.label("Zoom").on_hover_text("Ctrl + mouse wheel");
+            // So that a screen reader can name the slider.
+            slider.labelled_by(label.id);
         });
     }
 
@@ -1002,6 +1014,10 @@ fn count(n: usize, noun: &str) -> String {
 )]
 mod tests {
     use super::*;
+    use crate::test_folder;
+    use eframe::egui::Modifiers;
+    use egui_kittest::Harness;
+    use tempfile::TempDir;
 
     #[test]
     fn a_check_answers_its_own_clip() {
@@ -1046,5 +1062,70 @@ mod tests {
         let (full_width, lefts) = around_middle(&[100.0; 4], 200.0);
         assert_eq!(full_width, 540.0);
         assert_eq!(lefts, [220.0, 330.0, 110.0, 440.0]);
+    }
+
+    /// Shows the timeline of a folder of real clips that make one check. The
+    /// folder must stay until the test ends, because the preview reads it.
+    fn one_check() -> (TempDir, Harness<'static, Option<TimelineView>>) {
+        let show = |ui: &mut Ui, view: &mut Option<TimelineView>| {
+            if let Some(view) = view {
+                view.show(ui);
+            }
+        };
+        let mut harness = test_folder::harness(crate::app::WIDTH).build_ui_state(show, None);
+        test_folder::use_app_texture_limit(&mut harness);
+        let folder = test_folder::with_one_check();
+        let ctx = harness.ctx.clone();
+        let library = test_folder::load(&ctx, folder.path());
+        *harness.state_mut() = Some(TimelineView::new(&ctx, library));
+        harness.run();
+        let view = harness.state().as_ref().unwrap();
+        assert_eq!(view.checks.len(), 1);
+        (folder, harness)
+    }
+
+    #[test]
+    fn keys_move_the_playhead() {
+        let (_folder, mut harness) = one_check();
+        let check = harness.state().as_ref().unwrap().checks[0].place.column;
+        let mut press = |modifiers, key| {
+            harness.key_press_modifiers(modifiers, key);
+            harness.run();
+            let view = harness.state().as_ref().unwrap();
+            (view.playhead.column, view.current_check)
+        };
+
+        assert_eq!(press(Modifiers::NONE, Key::ArrowRight), (1, None));
+        assert_eq!(press(Modifiers::SHIFT, Key::ArrowRight), (11, None));
+        assert_eq!(press(Modifiers::SHIFT, Key::ArrowLeft), (1, None));
+        // Two clips of 90 frames that share 30 make 150 columns.
+        assert_eq!(press(Modifiers::NONE, Key::End), (149, None));
+        assert_eq!(press(Modifiers::NONE, Key::Home), (0, None));
+        assert_eq!(press(Modifiers::NONE, Key::N), (check, Some(0)));
+        press(Modifiers::NONE, Key::Home);
+        // There is one check, so the previous check is the same one.
+        assert_eq!(press(Modifiers::NONE, Key::P), (check, Some(0)));
+    }
+
+    #[test]
+    fn the_preview_loads_sharp_frames() {
+        let (_folder, mut harness) = one_check();
+        harness.key_press(Key::N);
+        harness.run();
+        test_folder::wait_for(&mut harness, "sharp frames of both clips", |view| {
+            let view = view.as_ref().unwrap();
+            let Place { moment, column } = view.playhead;
+            let clips = view.moments[moment].clips.iter();
+            let shown: Vec<_> = clips.filter(|clip| clip.contains(column)).collect();
+            assert_eq!(shown.len(), 2, "both clips show the check");
+            shown.iter().all(|clip| {
+                let frame = clip.frame_at(column);
+                let still = Still {
+                    clip: clip.clip,
+                    frame,
+                };
+                view.stills.get(still).is_some()
+            })
+        });
     }
 }

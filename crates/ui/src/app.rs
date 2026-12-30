@@ -5,16 +5,22 @@ use crate::saver;
 use crate::timeline_view::TimelineView;
 use eframe::egui::{
     self, Align2, Button, CentralPanel, Color32, Context, FontId, Frame, Id, Margin, Modal, Panel,
-    ProgressBar, RichText, Sides, Stroke, Ui,
+    ProgressBar, RichText, Sides, Stroke, Ui, ViewportCommand,
 };
 use live_photo_merger_core::merge;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const ACCENT: Color32 = Color32::from_rgb(76, 194, 173);
+/// The size of the window when it opens.
+pub const WIDTH: f32 = 1100.0;
+pub const HEIGHT: f32 = 760.0;
+/// The narrowest window that the layout fits.
+pub const MIN_WIDTH: f32 = 640.0;
 
 pub struct App {
     /// The folder on the timeline. It stays during a scan, so that Cancel can
@@ -24,10 +30,15 @@ pub struct App {
     saving: Option<Saving>,
     /// Cancelled saves that may still be stopping ffmpeg.
     stopping: Vec<saver::Stopping>,
+    /// Cancelled scans whose workers may still be reading files.
+    cancelled: Vec<JoinHandle<()>>,
     saved: Option<Saved>,
     error: Option<Problem>,
     /// A folder to read when the user agrees to clear the check answers.
     confirm: Option<PathBuf>,
+    /// Ends the process after the window closes. A close takes it, so it runs
+    /// once. Tests replace it, because the process is the test run.
+    exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Something that failed, to show the user.
@@ -39,6 +50,7 @@ struct Problem {
 struct Scan {
     folder: PathBuf,
     messages: Receiver<Message>,
+    thread: JoinHandle<()>,
     started: Instant,
     done: usize,
     total: usize,
@@ -94,9 +106,11 @@ impl App {
             scan: None,
             saving: None,
             stopping: Vec::new(),
+            cancelled: Vec::new(),
             saved: None,
             error: None,
             confirm: None,
+            exit: Some(Box::new(|| std::process::exit(0))),
         };
         if let Some(folder) = folder {
             app.scan(ctx, folder);
@@ -119,8 +133,11 @@ impl App {
         self.confirm = None;
         self.error = None;
         self.saved = None;
+        self.cancel_scan();
+        let (messages, thread) = loader::start(ctx.clone(), folder.clone());
         self.scan = Some(Scan {
-            messages: loader::start(ctx.clone(), folder.clone()),
+            messages,
+            thread,
             folder,
             started: Instant::now(),
             done: 0,
@@ -128,10 +145,27 @@ impl App {
         });
     }
 
+    fn cancel_scan(&mut self) {
+        if let Some(scan) = self.scan.take() {
+            self.cancelled.push(scan.thread);
+        }
+    }
+
     fn receive(&mut self, ctx: &Context) {
         let Some(scan) = &mut self.scan else { return };
         let mut result = None;
-        for message in scan.messages.try_iter() {
+        loop {
+            let message = match scan.messages.try_recv() {
+                Ok(message) => message,
+                Err(TryRecvError::Empty) => break,
+                // The loader sends a result before it ends, unless a bug
+                // stops it.
+                Err(TryRecvError::Disconnected) => {
+                    let reason = "Reading stopped because of an error in the app.";
+                    result.get_or_insert(Err(reason.to_string()));
+                    break;
+                }
+            };
             match message {
                 Message::Progress { done, total } => {
                     // Reports from parallel threads can come out of order.
@@ -193,7 +227,7 @@ impl App {
 
     /// Asks where to save the video, and starts the save.
     fn save(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let Some((folder, view)) = &self.open else {
+        let Some((folder, _)) = &self.open else {
             return;
         };
         let name = merge::file_name(chrono::Local::now().naive_local());
@@ -214,6 +248,13 @@ impl App {
         if !is_mp4 {
             output.as_mut_os_string().push(".mp4");
         }
+        self.start_save(ctx, output);
+    }
+
+    fn start_save(&mut self, ctx: &Context, output: PathBuf) {
+        let Some((_, view)) = &self.open else {
+            return;
+        };
         let parts = view.video();
         let clips: HashSet<usize> = parts.iter().map(|part| part.clip).collect();
         self.saving = Some(Saving {
@@ -224,6 +265,37 @@ impl App {
             done: 0.0,
             total: 0.0,
             unanswered: view.unanswered(),
+        });
+    }
+
+    /// Lets the window close as usual when no work runs. Otherwise hides the
+    /// window at once, and ends the process when a save has stopped and
+    /// removed its partial files. ffmpeg can take seconds to stop, and a
+    /// window that waits for it is "Not responding" on Windows.
+    ///
+    /// Ending the process also stops a scan, even a cancelled one, whose
+    /// workers would otherwise keep the window open until they finish their
+    /// files. A scan writes nothing, so nothing is lost.
+    fn close(&mut self, ctx: &Context) {
+        let working = self.scan.is_some()
+            || self.saving.is_some()
+            || self.stopping.iter().any(|stopping| !stopping.is_finished())
+            || self.cancelled.iter().any(|scan| !scan.is_finished());
+        if !working {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        let Some(exit) = self.exit.take() else {
+            return;
+        };
+        let saving = self.saving.take().map(|saving| saving.saver.cancel());
+        let stopping: Vec<_> = self.stopping.drain(..).chain(saving).collect();
+        thread::spawn(move || {
+            for stopping in stopping {
+                stopping.wait();
+            }
+            exit();
         });
     }
 
@@ -247,7 +319,7 @@ impl App {
                 }
             }
             Action::CancelConfirm => self.confirm = None,
-            Action::Cancel => self.scan = None,
+            Action::Cancel => self.cancel_scan(),
             Action::CloseError => self.error = None,
             Action::Save => self.save(ctx, frame),
             Action::CancelSave => {
@@ -262,24 +334,15 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn on_exit(&mut self) {
-        let saving = self.saving.take().map(|saving| saving.saver.cancel());
-        for stopping in self.stopping.drain(..).chain(saving) {
-            stopping.wait();
-        }
-        // The window stays open after this until the scan's workers finish,
-        // which can take many seconds. A scan writes nothing, so ending the
-        // process here loses nothing.
-        if self.scan.is_some() {
-            std::process::exit(0);
-        }
-    }
-
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.close(&ctx);
+        }
         self.receive(&ctx);
         self.receive_save();
         self.stopping.retain(|stopping| !stopping.is_finished());
+        self.cancelled.retain(|scan| !scan.is_finished());
 
         let mut action = if let Some(scan) = &self.scan {
             show_scan(ui, scan)
@@ -534,7 +597,6 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
             |ui| {
                 ui.label(RichText::new(folder_name(folder)).strong())
                     .on_hover_text(folder.display().to_string());
-                view.show_summary(ui);
             },
             |ui| {
                 let rescan = ui.button("Rescan").on_hover_text("Read this folder again");
@@ -549,7 +611,7 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
                 }
             },
         );
-        view.show_checks(ui);
+        view.show_status(ui);
     });
     view.show(ui);
     action
@@ -626,6 +688,13 @@ fn folder_name(folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_folder;
+    use egui::{accesskit::Role, Key, Rect, ViewportEvent, ViewportId};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use egui_kittest::Harness;
+    use live_photo_merger_core::picture::FilmStrip;
+    use live_photo_merger_core::test_clips::TestClip;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn progress_text_gives_the_time_left_after_ten_clips() {
@@ -647,5 +716,235 @@ mod tests {
             "0:35 of 1:10 of video saved, about 10 s left"
         );
         assert_eq!(text(70.0, 70.0, 20), "Finishing the video");
+    }
+
+    /// Opens a folder in the app and waits for the timeline.
+    fn open(width: f32, folder: &Path) -> Harness<'static, App> {
+        let mut harness =
+            test_folder::harness(width).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        test_folder::use_app_texture_limit(&mut harness);
+        let ctx = harness.ctx.clone();
+        harness.state_mut().scan(&ctx, folder.to_owned());
+        test_folder::wait_for(&mut harness, "the timeline", |app| app.scan.is_none());
+        let error = harness.state().error.as_ref().map(|e| &e.reason);
+        assert!(error.is_none(), "{error:?}");
+        harness
+    }
+
+    fn answered(app: &App) -> Option<usize> {
+        app.open.as_ref().map(|(_, view)| view.answered())
+    }
+
+    #[test]
+    fn a_rescan_asks_before_it_clears_the_answers() {
+        let folder = test_folder::with_one_check();
+        let mut harness = open(WIDTH, folder.path());
+        harness.key_press(Key::N);
+        harness.run_ok();
+        harness.get_by_label("Same footage").click();
+        harness.run_ok();
+        assert_eq!(answered(harness.state()), Some(1));
+
+        harness.get_by_label("Rescan").click();
+        harness.run_ok();
+        harness.get_by_label("Clear your answers?");
+        harness.get_by_label("Cancel").click();
+        harness.run_ok();
+        assert!(harness.state().scan.is_none());
+        assert_eq!(answered(harness.state()), Some(1));
+
+        harness.get_by_label("Rescan").click();
+        harness.run_ok();
+        harness.get_by_label("Clear and read").click();
+        harness.run_ok();
+        assert!(harness.state().scan.is_some());
+        test_folder::wait_for(&mut harness, "the new timeline", |app| app.scan.is_none());
+        assert_eq!(answered(harness.state()), Some(0));
+    }
+
+    #[test]
+    fn a_scan_that_a_bug_stops_shows_an_error() {
+        let folder = test_folder::with_one_check();
+        // Without the texture limit of the app, the loader panics on the first
+        // page of a film strip.
+        let mut harness =
+            test_folder::harness(WIDTH).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        let ctx = harness.ctx.clone();
+        // A page has a row of frames of a 16:9 clip at the strip height.
+        let page_width = FilmStrip::COLUMNS * (loader::STRIP_HEIGHT * 16).div_ceil(9);
+        let limit = ctx.input(|i| i.max_texture_side);
+        assert!(
+            limit < page_width,
+            "the harness allows textures of {limit} pixels, so the loader does not fail"
+        );
+        harness.state_mut().scan(&ctx, folder.path().to_owned());
+        test_folder::wait_for(&mut harness, "the end of the scan", |app| {
+            app.scan.is_none()
+        });
+        harness.get_by_label("Could not open the folder");
+        harness.get_by_label("Reading stopped because of an error in the app.");
+    }
+
+    /// Returns the work folders of the saves of this process.
+    fn work_folders() -> Vec<PathBuf> {
+        let prefix = format!("live-photo-merger-{}-", std::process::id());
+        let entries = std::fs::read_dir(std::env::temp_dir()).unwrap();
+        let entries = entries.map(|entry| entry.unwrap());
+        let ours = entries.filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix));
+        ours.map(|entry| entry.path()).collect()
+    }
+
+    /// Asks the app to close the window, as the close button does. Returns the
+    /// commands of the frame, and how long the frame took.
+    fn request_close(harness: &mut Harness<'_, App>) -> (Vec<ViewportCommand>, Duration) {
+        let root = harness.input_mut().viewports.entry(ViewportId::ROOT);
+        root.or_default().events.push(ViewportEvent::Close);
+        let started = Instant::now();
+        harness.step();
+        let frame = started.elapsed();
+        let output = &harness.output().viewport_output[&ViewportId::ROOT];
+        (output.commands.clone(), frame)
+    }
+
+    #[test]
+    fn a_close_with_no_work_closes_the_window_as_usual() {
+        let folder = test_folder::with_one_check();
+        let mut harness = open(WIDTH, folder.path());
+        // So that a close that ends the process cannot end the test run.
+        harness.state_mut().exit = Some(Box::new(|| {}));
+        let (commands, _) = request_close(&mut harness);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+        assert!(harness.state().exit.is_some(), "the app ended the process");
+    }
+
+    #[test]
+    fn a_close_after_a_cancelled_scan_ends_the_process() {
+        let folder = test_folder::with_one_check();
+        let mut harness =
+            test_folder::harness(WIDTH).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        test_folder::use_app_texture_limit(&mut harness);
+        let ended = Arc::new(Mutex::new(false));
+        let exit = {
+            let ended = Arc::clone(&ended);
+            move || *ended.lock().unwrap() = true
+        };
+        harness.state_mut().exit = Some(Box::new(exit));
+        let ctx = harness.ctx.clone();
+        harness.state_mut().scan(&ctx, folder.path().to_owned());
+        // The workers run ffmpeg on each clip, which takes much longer than
+        // this, so they still read when the window closes.
+        harness.state_mut().cancel_scan();
+
+        let (commands, _) = request_close(&mut harness);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(commands.contains(&ViewportCommand::Visible(false)));
+        test_folder::wait_for(&mut harness, "the end of the process", |_| {
+            *ended.lock().unwrap()
+        });
+    }
+
+    #[test]
+    fn a_close_during_a_save_hides_the_window_and_stops_the_save_first() {
+        // Large clips, so that the save still encodes when the window closes.
+        let folder = tempfile::tempdir().unwrap();
+        let source = "testsrc2=size=1920x1080:rate=30";
+        TestClip {
+            source,
+            ..TestClip::default()
+        }
+        .generate(&folder.path().join("first.MOV"));
+        TestClip {
+            source,
+            start: 2,
+            capture_time: "10:00:02",
+            ..TestClip::default()
+        }
+        .generate(&folder.path().join("second.MOV"));
+        let mut harness = open(WIDTH, folder.path());
+
+        // Records whether the save had removed its files when the process
+        // would end.
+        let clean = Arc::new(Mutex::new(None));
+        let output = folder.path().join("merged.mp4");
+        let exit = {
+            let (clean, folder) = (Arc::clone(&clean), folder.path().to_owned());
+            move || {
+                let partial = std::fs::read_dir(&folder)
+                    .unwrap()
+                    .any(|entry| entry.unwrap().path().extension() == Some("part".as_ref()));
+                *clean.lock().unwrap() = Some(!partial && work_folders().is_empty());
+            }
+        };
+        harness.state_mut().exit = Some(Box::new(exit));
+        let ctx = harness.ctx.clone();
+        harness.state_mut().start_save(&ctx, output.clone());
+        test_folder::wait_for(&mut harness, "the save to encode", |_| {
+            // A save that ends removes its work folder, maybe after the list.
+            let segments = work_folders()
+                .into_iter()
+                .filter_map(|f| std::fs::read_dir(f).ok())
+                .flatten();
+            segments.count() > 0
+        });
+
+        let (commands, frame) = request_close(&mut harness);
+        // Much less than the seconds that ffmpeg takes to stop, with time for
+        // the other tests that run at the same time.
+        assert!(frame < Duration::from_secs(1), "the close took {frame:?}");
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(commands.contains(&ViewportCommand::Visible(false)));
+
+        test_folder::wait_for(&mut harness, "the end of the process", |_| {
+            clean.lock().unwrap().is_some()
+        });
+        assert_eq!(*clean.lock().unwrap(), Some(true), "files were left");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn the_controls_and_text_fit_every_window_width() {
+        let folder = test_folder::with_one_check();
+        let mut harness = open(MIN_WIDTH, folder.path());
+        // The answer buttons show only on a check.
+        harness.key_press(Key::N);
+        harness.run_ok();
+        harness.get_by_label("Same footage");
+
+        // Text that wraps can fail at a width between the narrowest and the
+        // one that the window opens with.
+        let mut width = MIN_WIDTH;
+        while width <= WIDTH {
+            harness.set_size(egui::vec2(width, HEIGHT));
+            harness.run_ok();
+            assert_fits(&harness, width);
+            width += 20.0;
+        }
+    }
+
+    /// Asserts that each control and text is in the window, and that none
+    /// covers another.
+    fn assert_fits(harness: &Harness<'_, App>, width: f32) {
+        let window = harness.ctx.content_rect();
+        let shown: Vec<(String, Rect)> = harness
+            .root()
+            .children_recursive()
+            .filter_map(|node| {
+                let item = node.accesskit_node();
+                let role = item.role();
+                matches!(role, Role::Button | Role::Slider | Role::Label).then(|| {
+                    let text = item.label().or_else(|| item.value()).unwrap_or_default();
+                    (format!("{role:?} {text:?}"), node.rect())
+                })
+            })
+            .collect();
+        for (i, (item, rect)) in shown.iter().enumerate() {
+            let outside = !window.contains_rect(*rect);
+            assert!(!outside, "at {width} px, {item} is outside the window");
+            for (other, other_rect) in &shown[i + 1..] {
+                let shared = rect.intersect(*other_rect);
+                let overlaps = shared.width() > 0.0 && shared.height() > 0.0;
+                assert!(!overlaps, "at {width} px, {item} overlaps {other}");
+            }
+        }
     }
 }

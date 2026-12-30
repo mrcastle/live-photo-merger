@@ -1,6 +1,7 @@
 //! Runs the program on clips that ffmpeg generates, so the overlaps are known
 //! and no real videos are needed. Needs ffmpeg with the libx264 encoder.
 
+use live_photo_merger_core::test_clips::TestClip;
 use live_photo_merger_core::{frames, picture, probe};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,66 +18,26 @@ fn generate_clips(test_name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
 
-    let shared = "testsrc2=size=320x180:rate=30";
-    let other = "mandelbrot=size=320x180:rate=30";
-    generate_clip(
-        &folder.join("first.MOV"),
-        shared,
-        0,
-        "10:00:01",
-        true,
-        "yuv420p",
-    );
-    generate_clip(
-        &folder.join("second.MOV"),
-        shared,
-        2,
-        "10:00:00",
-        true,
-        "yuv420p",
-    );
-    // Full range, as some phones record, while the other clips are limited.
-    generate_clip(
-        &folder.join("other.MOV"),
-        other,
-        0,
-        "10:00:05",
-        false,
-        "yuvj420p",
-    );
-    folder
-}
-
-/// Encodes without loss, so that shared frames stay pixel-identical.
-fn generate_clip(
-    path: &Path,
-    source: &str,
-    start: u32,
-    capture_time: &str,
-    audio: bool,
-    pixel_format: &str,
-) {
-    let cut = format!("{source},trim=start={start}:duration=3,setpts=PTS-STARTPTS");
-    let creationdate = format!("com.apple.quicktime.creationdate=2024-01-01T{capture_time}+0000");
-    let mut command = Command::new("ffmpeg");
-    command.args(["-v", "error", "-f", "lavfi", "-i", &cut]);
-    if audio {
-        command.args(["-f", "lavfi", "-i", "sine=frequency=440:duration=3"]);
-        command.args(["-c:a", "pcm_s16le"]);
+    TestClip {
+        capture_time: "10:00:01",
+        ..TestClip::default()
     }
-    let output = command
-        .args(["-metadata", &creationdate])
-        .args(["-metadata", "com.apple.quicktime.content.identifier=TEST"])
-        .args(["-movflags", "use_metadata_tags"])
-        .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", pixel_format])
-        // As phones tag their clips. Without tags, ffmpeg takes small
-        // pictures as BT.601, and the merge converts them to BT.709.
-        .args(["-colorspace", "bt709", "-color_primaries", "bt709"])
-        .args(["-color_trc", "bt709"])
-        .arg(path)
-        .output()
-        .expect("ffmpeg is on PATH");
-    assert_success(&output);
+    .generate(&folder.join("first.MOV"));
+    TestClip {
+        start: 2,
+        ..TestClip::default()
+    }
+    .generate(&folder.join("second.MOV"));
+    // Full range, as some phones record, while the other clips are limited.
+    TestClip {
+        source: "mandelbrot=size=320x180:rate=30",
+        capture_time: "10:00:05",
+        audio: false,
+        pixel_format: "yuvj420p",
+        ..TestClip::default()
+    }
+    .generate(&folder.join("other.MOV"));
+    folder
 }
 
 fn run(args: &[&str], input: &Path) -> Output {

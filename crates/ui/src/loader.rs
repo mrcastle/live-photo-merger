@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 /// More than the height of a row, so that strips stay sharp on high-DPI screens.
-const STRIP_HEIGHT: usize = 120;
+pub const STRIP_HEIGHT: usize = 120;
 
 pub enum Message {
     Progress { done: usize, total: usize },
@@ -82,10 +82,11 @@ pub fn texture(ctx: &Context, name: &str, picture: &Picture) -> TextureHandle {
     ctx.load_texture(name, image, TextureOptions::LINEAR)
 }
 
-/// Starts to read a folder. To cancel, drop the receiver.
-pub fn start(ctx: Context, folder: PathBuf) -> Receiver<Message> {
+/// Starts to read a folder. To cancel, drop the receiver. The thread ends when
+/// its workers have finished their files, which can be seconds after a cancel.
+pub fn start(ctx: Context, folder: PathBuf) -> (Receiver<Message>, JoinHandle<()>) {
     let (sender, receiver) = channel();
-    thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let send = |message| {
             let sent = sender.send(message).is_ok();
             ctx.request_repaint();
@@ -100,7 +101,7 @@ pub fn start(ctx: Context, folder: PathBuf) -> Receiver<Message> {
             Err(reason) => send(Message::Failed(reason)),
         };
     });
-    receiver
+    (receiver, thread)
 }
 
 /// Returns `None` if `progress` returns false, which cancels the work.
