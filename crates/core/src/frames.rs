@@ -4,7 +4,6 @@ use crate::ffmpeg;
 use crate::picture::FilmStrip;
 use crate::probe::Clip;
 use std::error::Error;
-use std::path::Path;
 
 const WIDTH: usize = 48;
 const HEIGHT: usize = 27;
@@ -24,16 +23,18 @@ pub struct Frame {
 ///
 /// # Errors
 ///
-/// Returns an error if ffmpeg or ffprobe fails, or if they do not agree on
-/// the number of frames.
-pub fn load(path: &Path) -> Result<Vec<Frame>, Box<dyn Error>> {
-    let scale = grey_filter();
+/// Returns an error if ffmpeg fails, or if it decodes a different number of
+/// frames than the clip lists.
+pub fn load(clip: &Clip) -> Result<Vec<Frame>, Box<dyn Error>> {
     let output = ffmpeg::command("ffmpeg")
-        .args(["-v", "quiet", "-i"])
-        .arg(path)
+        .args(["-v", "quiet"])
+        // The command line tool decodes one clip at a time.
+        .args(thread_args(ffmpeg::thread_budget()))
+        .arg("-i")
+        .arg(&clip.path)
         .args([
             "-vf",
-            &scale,
+            &grey_filter(),
             "-fps_mode",
             "passthrough",
             "-f",
@@ -43,10 +44,10 @@ pub fn load(path: &Path) -> Result<Vec<Frame>, Box<dyn Error>> {
         .output()?;
 
     if !output.status.success() {
-        return Err(format!("ffmpeg could not decode {}", path.display()).into());
+        return Err(format!("ffmpeg could not decode {}", clip.name).into());
     }
 
-    to_frames(path, &frame_times(path)?, &output.stdout)
+    to_frames(clip, &output.stdout)
 }
 
 /// Decodes every frame of a clip, and makes its film strip from the same
@@ -60,7 +61,7 @@ pub fn load_with_film_strip(
     clip: &Clip,
     strip_height: usize,
 ) -> Result<(Vec<Frame>, FilmStrip), Box<dyn Error>> {
-    let times = frame_times(&clip.path)?;
+    let times = &clip.frame_times;
     let strip = FilmStrip::filter(times.len(), strip_height);
     let filter = format!(
         "[0:v:0]split[a][b];[a]{}[frames];[b]{strip}[strip]",
@@ -69,7 +70,10 @@ pub fn load_with_film_strip(
     // ffmpeg has only two output pipes. With `-v quiet` it writes no messages
     // to stderr, so stderr can carry the film strip.
     let output = ffmpeg::command("ffmpeg")
-        .args(["-v", "quiet", "-i"])
+        .args(["-v", "quiet"])
+        // The app decodes as many clips at a time as the thread budget allows.
+        .args(thread_args(1))
+        .arg("-i")
         .arg(&clip.path)
         .args(["-filter_complex", &filter])
         .args(["-map", "[frames]", "-fps_mode", "passthrough"])
@@ -81,24 +85,39 @@ pub fn load_with_film_strip(
     if !output.status.success() {
         return Err(format!("ffmpeg could not decode {}", clip.name).into());
     }
-    let strip = FilmStrip::from_ppm(&times, &output.stderr)
+    let strip = FilmStrip::from_ppm(times, &output.stderr)
         .ok_or_else(|| format!("ffmpeg could not make a film strip of {}", clip.name))?;
-    Ok((to_frames(&clip.path, &times, &output.stdout)?, strip))
+    Ok((to_frames(clip, &output.stdout)?, strip))
+}
+
+/// Returns the options that limit a decode and its filters to `threads`
+/// threads.
+fn thread_args(threads: usize) -> [String; 6] {
+    let threads = threads.to_string();
+    [
+        "-threads".into(),
+        threads.clone(),
+        "-filter_threads".into(),
+        threads.clone(),
+        "-filter_complex_threads".into(),
+        threads,
+    ]
 }
 
 fn grey_filter() -> String {
     format!("scale={WIDTH}:{HEIGHT},format=gray")
 }
 
-fn to_frames(path: &Path, times: &[f64], pixels: &[u8]) -> Result<Vec<Frame>, Box<dyn Error>> {
+fn to_frames(clip: &Clip, pixels: &[u8]) -> Result<Vec<Frame>, Box<dyn Error>> {
+    let times = &clip.frame_times;
     if times.is_empty() {
-        return Err(format!("{} has no video frames", path.display()).into());
+        return Err(format!("{} has no video frames", clip.name).into());
     }
     let (chunks, _) = pixels.as_chunks::<FRAME_BYTES>();
     if chunks.len() != times.len() {
         return Err(format!(
             "{}: ffmpeg decoded {} frames, ffprobe listed {}",
-            path.display(),
+            clip.name,
             chunks.len(),
             times.len()
         )
@@ -113,49 +132,6 @@ fn to_frames(path: &Path, times: &[f64], pixels: &[u8]) -> Result<Vec<Frame>, Bo
             pixels: pixels.to_vec(),
         })
         .collect())
-}
-
-/// Returns the time of each frame of a clip, in order, in seconds.
-///
-/// # Errors
-///
-/// Returns an error if ffprobe fails or gives a time that is not a number.
-pub fn frame_times(path: &Path) -> Result<Vec<f64>, Box<dyn Error>> {
-    let output = ffmpeg::command("ffprobe")
-        .args([
-            "-v",
-            "quiet",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "packet=pts_time,flags",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(path)
-        .output()?;
-
-    if !output.status.success() {
-        return Err(format!("ffprobe could not list frames of {}", path.display()).into());
-    }
-
-    parse_packet_times(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|field| format!("{}: bad frame time {field:?}", path.display()).into())
-}
-
-/// Reads `<time>,<flags>` lines. Packets are in decode order, which is not
-/// always the order of the frames. Returns a time that is not a number as the
-/// error.
-fn parse_packet_times(lines: &str) -> Result<Vec<f64>, &str> {
-    let mut times = lines
-        .lines()
-        .filter_map(|line| line.trim().split_once(','))
-        // A player decodes a packet with the discard flag, but does not show it.
-        .filter(|(_, flags)| !flags.contains('D'))
-        .map(|(time, _)| time.parse().map_err(|_| time))
-        .collect::<Result<Vec<f64>, &str>>()?;
-    times.sort_by(f64::total_cmp);
-    Ok(times)
 }
 
 /// Returns the mean absolute difference per pixel of two frames of the same
@@ -177,13 +153,6 @@ pub fn mean_difference(a: &[u8], b: &[u8]) -> f64 {
 )]
 mod tests {
     use super::*;
-
-    #[test]
-    fn packet_times_are_sorted_without_discarded_packets() {
-        let lines = "0.000000,K__\r\n0.100000,___\r\n0.033333,_D_\r\n0.066667,___\r\n";
-        assert_eq!(parse_packet_times(lines), Ok(vec![0.0, 0.066_667, 0.1]));
-        assert_eq!(parse_packet_times("N/A,K__"), Err("N/A"));
-    }
 
     #[test]
     fn mean_difference_of_same_frames_is_zero() {

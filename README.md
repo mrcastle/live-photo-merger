@@ -12,7 +12,15 @@ The clips in the picture are generated.
 ## Requirements
 
 - Rust and Cargo. The programs are tested with Rust 1.100.
-- FFmpeg, with `ffmpeg` and `ffprobe` on `PATH`. The programs show an error if they are not found.
+- FFmpeg, with `ffmpeg` and `ffprobe` on `PATH`. The programs show an error if they are not found. The save needs a build with the `libx264` encoder.
+
+On Windows, you can install FFmpeg with winget. winget adds the folder of the programs to `PATH`:
+
+```
+winget install --id Gyan.FFmpeg.Essentials --exact --source winget
+```
+
+Put the folder of the real `ffmpeg.exe` on `PATH`, not a shim. The Chocolatey `ffmpeg` package puts shims on `PATH`. A shim starts the real program as a second process, so each run of ffmpeg costs more time and more processes.
 
 ## Build
 
@@ -152,7 +160,8 @@ An overlap is in "Check these overlaps" if it is not `identical`, or if only one
 
 - If the offset of an overlap is wrong, the video can lose or repeat a frame or more at that place. Check the overlaps that the app marks. You cannot move a clip by hand.
 - The 3 s and 1.0 values in "How it works" come from one set of iPhone clips. They can be wrong for other clips, for example clips from other iPhone models or clips that were exported again. Look at the report before you merge.
-- Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC. The save encodes the video again: about 4 minutes for 85 clips (3.5 minutes of video).
+- Both programs decode video, which takes time: up to 1 minute for 85 clips on an 8-thread PC. The save encodes the video again: about 3 minutes for 85 clips (3.5 minutes of video).
+- Both programs use at most half of the CPU threads for ffmpeg, so that other programs stay responsive. On Windows, ffmpeg also runs at below normal priority.
 - For a video of more than 2048 frames (about 1 minute), the app shows every second frame, every third, and so on.
 - A screen reader can read the buttons, but not the timeline, the preview or the check text.
 
@@ -174,7 +183,7 @@ The repo is a Cargo workspace:
 Cargo.toml          workspace members, shared dependency versions, lint levels
 crates/
   core/             live-photo-merger-core: library with all the logic
-    src/probe.rs      folder scan and clip metadata from ffprobe
+    src/probe.rs      folder scan, clip metadata and frame times from ffprobe
     src/frames.rs     frame decode with ffmpeg, and frame comparison
     src/timeline.rs   candidate pairs, frame match, match strength, groups, merge order
     src/merge.rs      the parts of the video, and the save with ffmpeg

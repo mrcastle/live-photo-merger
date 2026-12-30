@@ -144,8 +144,10 @@ pub fn save(
     let done = Mutex::new(0.0);
     let next = AtomicUsize::new(0);
     let failure = Mutex::new(None);
-    // Each encode uses several threads, so fewer encodes than threads run.
-    let workers = thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+    // Two threads for each encode is near the fastest split of the budget,
+    // both for short clips and for a long clip that takes most of the save.
+    let workers = (ffmpeg::thread_budget() / 2).max(1);
+    let threads = ffmpeg::thread_budget() / workers;
 
     let encode_all = || loop {
         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -154,7 +156,12 @@ pub fn save(
             return;
         }
         let segment = work.path.join(segment_name(i));
-        match encode(part, streams[i].has_audio, size, &segment, &cancelled) {
+        let encoding = Encoding {
+            has_audio: streams[i].has_audio,
+            size,
+            threads,
+        };
+        match encode(part, &encoding, &segment, &cancelled) {
             Ok(true) => *done.lock().expect("no worker panics") += part.duration,
             Ok(false) => return,
             Err(error) => {
@@ -225,16 +232,25 @@ fn segment_name(index: usize) -> String {
     format!("{index:05}.mkv")
 }
 
+/// How [`encode`] encodes a part.
+struct Encoding {
+    has_audio: bool,
+    size: (u32, u32),
+    /// Threads for the x264 encoder. The decode and the filters use one
+    /// thread each.
+    threads: usize,
+}
+
 /// Cuts and encodes one part. The video is H.264 and the audio is PCM, so that
 /// the join can copy the video and encode the audio once, with no gaps.
 /// Returns false if the save was cancelled.
 fn encode(
     part: &Part,
-    has_audio: bool,
-    (width, height): (u32, u32),
+    encoding: &Encoding,
     segment: &Path,
     cancelled: &AtomicBool,
 ) -> Result<bool, String> {
+    let (width, height) = encoding.size;
     // `-copyts` keeps the times of the clip, so that the audio is cut at the
     // time of the first kept frame. The join copies the video and keeps the
     // colour tags of the first part only, so every part gets the same range and
@@ -250,7 +266,7 @@ fn encode(
     // longest stream sets it. The audio is exactly as long as the part, last
     // frame included, so the next part starts after that frame.
     let end = format!("atrim=end={:.6}", part.duration);
-    let audio = if has_audio {
+    let audio = if encoding.has_audio {
         format!(
             "[0:a:0]atrim=start={:.6},asetpts=PTS-STARTPTS,aresample=48000,\
              aformat=channel_layouts=stereo,apad,{end}[a]",
@@ -261,15 +277,17 @@ fn encode(
     };
     let mut command = ffmpeg::command("ffmpeg");
     command
-        .args(["-v", "error", "-y", "-copyts", "-i"])
+        .args(["-v", "error", "-y", "-copyts"])
+        .args(["-threads", "1", "-filter_complex_threads", "1", "-i"])
         .arg(&part.path);
-    if !has_audio {
+    if !encoding.has_audio {
         command.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
     }
     command
         .args(["-filter_complex", &format!("{video};{audio}")])
         .args(["-map", "[v]", "-map", "[a]", "-fps_mode", "vfr"])
-        .args(["-c:v", "libx264", "-crf", "18", "-preset", "medium"])
+        .args(["-c:v", "libx264", "-crf", "18", "-preset", "faster"])
+        .args(["-threads", &encoding.threads.to_string()])
         .args(["-color_range", "tv", "-colorspace", "bt709"])
         .args(["-color_primaries", "bt709", "-color_trc", "bt709"])
         .args(["-c:a", "pcm_s16le"])
