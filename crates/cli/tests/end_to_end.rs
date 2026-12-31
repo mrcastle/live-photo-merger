@@ -60,7 +60,7 @@ fn assert_success(output: &Output) {
 }
 
 fn pixels(path: &Path) -> Vec<Vec<u8>> {
-    frames::load(path)
+    frames::load(&probe::test_video(path))
         .unwrap()
         .into_iter()
         .map(|frame| frame.pixels)
@@ -186,7 +186,7 @@ fn check_film_strip(path: &Path) {
     let clip = probe::probe_clip(path).unwrap();
     let (decoded, strip) = frames::load_with_film_strip(&clip, 18).unwrap();
     let decoded: Vec<_> = decoded.into_iter().map(|frame| frame.pixels).collect();
-    assert!(decoded == pixels(&clip.path), "the frames differ");
+    assert!(decoded == pixels(path), "the frames differ");
     assert_eq!(strip.times.len(), FRAMES_PER_CLIP);
 
     // The clips are 320x180, so each 18 pixel high frame is 32 wide.

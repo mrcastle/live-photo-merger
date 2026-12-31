@@ -202,7 +202,7 @@ fn read_files(
 ) -> Option<Vec<FileResult>> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
-    let workers = thread::available_parallelism().map_or(1, usize::from);
+    let workers = ffmpeg::thread_budget();
 
     thread::scope(|scope| {
         for _ in 0..workers {

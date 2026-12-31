@@ -35,6 +35,8 @@ pub struct Clip {
     pub duration: f64,
     /// True if the file has the Live Photo content identifier tag.
     pub live_photo: bool,
+    /// Time of each frame, in order, in seconds from the start of the clip.
+    pub frame_times: Vec<f64>,
 }
 
 /// A file that the tool could not read, and why.
@@ -47,6 +49,15 @@ pub struct Skipped {
 #[derive(Debug, Deserialize)]
 struct FfprobeOutput {
     format: FormatInfo,
+    #[serde(default)]
+    packets: Vec<Packet>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Packet {
+    pts_time: Option<String>,
+    #[serde(default)]
+    flags: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,15 +112,23 @@ fn file_name(path: &Path) -> String {
         .map_or_default(|n| n.to_string_lossy().into_owned())
 }
 
-/// Reads a clip's metadata with ffprobe.
+/// Reads a clip's metadata and the time of each video frame, with one run of
+/// ffprobe.
 ///
 /// # Errors
 ///
-/// Returns a reason to show the user, if ffprobe fails or the file has no
-/// capture time or duration.
+/// Returns a reason to show the user, if ffprobe fails, a frame time is not a
+/// number, or the file has no capture time or duration.
 pub fn probe_clip(path: &Path) -> Result<Clip, String> {
+    let probe = run_ffprobe(path)?;
+    clip_from_format(path, &probe.format, frame_times(&probe.packets)?)
+}
+
+fn run_ffprobe(path: &Path) -> Result<FfprobeOutput, String> {
     let output = ffmpeg::command("ffprobe")
         .args(["-v", "quiet", "-print_format", "json", "-show_format"])
+        .args(["-select_streams", "v:0"])
+        .args(["-show_entries", "packet=pts_time,flags"])
         .arg(path)
         .output()
         .map_err(|e| format!("could not run ffprobe: {e}"))?;
@@ -118,12 +137,30 @@ pub fn probe_clip(path: &Path) -> Result<Clip, String> {
         return Err("ffprobe could not read the file".into());
     }
 
-    let probe: FfprobeOutput =
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("bad ffprobe output: {e}"))?;
-    clip_from_format(path, &probe.format)
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("bad ffprobe output: {e}"))
 }
 
-fn clip_from_format(path: &Path, format: &FormatInfo) -> Result<Clip, String> {
+/// Returns the frame times of the packets, in order. Packets are in decode
+/// order, which is not always the order of the frames.
+fn frame_times(packets: &[Packet]) -> Result<Vec<f64>, String> {
+    let mut times = packets
+        .iter()
+        // A player decodes a packet with the discard flag, but does not show it.
+        .filter(|packet| !packet.flags.contains('D'))
+        .map(|packet| {
+            let time = packet.pts_time.as_deref().unwrap_or("none");
+            time.parse().map_err(|_| format!("bad frame time {time:?}"))
+        })
+        .collect::<Result<Vec<f64>, String>>()?;
+    times.sort_by(f64::total_cmp);
+    Ok(times)
+}
+
+fn clip_from_format(
+    path: &Path,
+    format: &FormatInfo,
+    frame_times: Vec<f64>,
+) -> Result<Clip, String> {
     let (capture_time, time_source) =
         capture_time(&format.tags).ok_or("no capture time (creationdate or creation_time)")?;
 
@@ -140,6 +177,7 @@ fn clip_from_format(path: &Path, format: &FormatInfo) -> Result<Clip, String> {
         time_source,
         duration,
         live_photo: format.tags.contains_key(LIVE_PHOTO_TAG),
+        frame_times,
     })
 }
 
@@ -172,6 +210,24 @@ pub fn test_clip(name: &str, capture_second: i64, duration: f64) -> Clip {
         time_source: TimeSource::Creationdate,
         duration,
         live_photo: true,
+        frame_times: Vec::new(),
+    }
+}
+
+/// Returns a clip for any video file, with the frame times of the file and the
+/// metadata of [`test_clip`]. A video that this crate saves has no capture
+/// time, so [`probe_clip`] cannot read it.
+#[cfg(any(test, feature = "test-utils"))]
+#[allow(
+    clippy::missing_panics_doc,
+    reason = "a test fails if ffprobe cannot read its video"
+)]
+pub fn test_video(path: &Path) -> Clip {
+    let probe = run_ffprobe(path).unwrap();
+    Clip {
+        path: path.to_path_buf(),
+        frame_times: frame_times(&probe.packets).unwrap(),
+        ..test_clip(&file_name(path), 0, 0.0)
     }
 }
 
@@ -194,6 +250,25 @@ mod tests {
     }
 
     #[test]
+    fn frame_times_are_sorted_without_discarded_packets() {
+        let packet = |time: &str, flags: &str| Packet {
+            pts_time: Some(time.to_string()),
+            flags: flags.to_string(),
+        };
+        let packets = [
+            packet("0.000000", "K__"),
+            packet("0.100000", "___"),
+            packet("0.033333", "_D_"),
+            packet("0.066667", "___"),
+        ];
+        assert_eq!(frame_times(&packets), Ok(vec![0.0, 0.066_667, 0.1]));
+        assert_eq!(
+            frame_times(&[packet("N/A", "K__")]),
+            Err("bad frame time \"N/A\"".to_string())
+        );
+    }
+
+    #[test]
     fn creationdate_keeps_its_offset() {
         let clip = clip_from_format(
             Path::new("IMG_1.MOV"),
@@ -205,6 +280,7 @@ mod tests {
                     (LIVE_PHOTO_TAG, "ABC"),
                 ],
             ),
+            Vec::new(),
         )
         .unwrap();
 
@@ -223,6 +299,7 @@ mod tests {
                 Some("1.0"),
                 &[(CREATION_TIME_TAG, "2024-01-01T14:30:01.000000Z")],
             ),
+            Vec::new(),
         )
         .unwrap();
 
@@ -233,7 +310,8 @@ mod tests {
 
     #[test]
     fn missing_capture_time_is_an_error() {
-        let err = clip_from_format(Path::new("x.MOV"), &format(Some("1.0"), &[])).unwrap_err();
+        let err = clip_from_format(Path::new("x.MOV"), &format(Some("1.0"), &[]), Vec::new())
+            .unwrap_err();
         assert!(err.contains("no capture time"));
     }
 
@@ -242,6 +320,7 @@ mod tests {
         let err = clip_from_format(
             Path::new("x.MOV"),
             &format(None, &[(CREATION_TIME_TAG, "2024-01-01T14:30:01Z")]),
+            Vec::new(),
         )
         .unwrap_err();
         assert_eq!(err, "no duration");

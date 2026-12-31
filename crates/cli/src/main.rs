@@ -5,7 +5,6 @@ mod report;
 
 use clap::{Arg, ArgAction, Command as ClapCommand};
 use live_photo_merger_core::{ffmpeg, frames, merge, probe, timeline};
-use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::io::Write;
@@ -32,12 +31,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let (clips, skipped) = probe::probe_folder(input, extension)?;
 
     eprintln!("Comparing frames of clips that are near in time...");
-    let mut times = HashMap::new();
-    let timeline = timeline::build(clips, |clip| {
-        let frames = frames::load(&clip.path)?;
-        times.insert(clip.path.clone(), frames.iter().map(|f| f.time).collect());
-        Ok(frames)
-    })?;
+    let timeline = timeline::build(clips, frames::load)?;
 
     if matches.get_flag("json") {
         println!("{}", report::json(input, &timeline, &skipped)?);
@@ -56,16 +50,11 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     fs::create_dir_all(output_folder)?;
     let output_path = output_folder.join(merge::file_name(chrono::Local::now().naive_local()));
 
-    // The comparison reads frames only of clips that are near another clip.
-    let times = timeline
+    let times: Vec<&[f64]> = timeline
         .clips
         .iter()
-        .map(|clip| match times.remove(&clip.path) {
-            Some(times) => Ok(times),
-            None => frames::frame_times(&clip.path),
-        })
-        .collect::<Result<Vec<Vec<f64>>, _>>()?;
-    let times: Vec<&[f64]> = times.iter().map(Vec::as_slice).collect();
+        .map(|clip| clip.frame_times.as_slice())
+        .collect();
     let parts = merge::plan(&timeline, &times, &[]);
     // Ctrl+C stops the save, so that it deletes its temporary files.
     let interrupted = Arc::new(AtomicBool::new(false));
