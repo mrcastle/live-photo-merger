@@ -1951,8 +1951,11 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "live-photo-merger-core",
+ "raw-window-handle",
  "rfd",
  "tempfile",
+ "windows",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

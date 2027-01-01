@@ -1,7 +1,9 @@
 //! The app window: what is open, and which screen to show.
 
 use crate::loader::{self, Message};
+use crate::open_dialog;
 use crate::saver;
+use crate::selection::Selection;
 use crate::timeline_view::TimelineView;
 use eframe::egui::{
     self, Align2, Button, CentralPanel, Color32, Context, FontId, Frame, Id, Margin, Modal, Panel,
@@ -23,9 +25,9 @@ pub const HEIGHT: f32 = 760.0;
 pub const MIN_WIDTH: f32 = 640.0;
 
 pub struct App {
-    /// The folder on the timeline. It stays during a scan, so that Cancel can
-    /// go back to it.
-    open: Option<(PathBuf, TimelineView)>,
+    /// The clips on the timeline. They stay during a scan, so that Cancel can
+    /// go back to them.
+    open: Option<(Selection, TimelineView)>,
     scan: Option<Scan>,
     saving: Option<Saving>,
     /// Cancelled saves that may still be stopping ffmpeg.
@@ -34,8 +36,8 @@ pub struct App {
     cancelled: Vec<JoinHandle<()>>,
     saved: Option<Saved>,
     error: Option<Problem>,
-    /// A folder to read when the user agrees to clear the check answers.
-    confirm: Option<PathBuf>,
+    /// Clips to read when the user agrees to clear the check answers.
+    confirm: Option<Selection>,
     /// Ends the process after the window closes. A close takes it, so it runs
     /// once. Tests replace it, because the process is the test run.
     exit: Option<Box<dyn FnOnce() + Send>>,
@@ -48,7 +50,7 @@ struct Problem {
 }
 
 struct Scan {
-    folder: PathBuf,
+    selection: Selection,
     messages: Receiver<Message>,
     thread: JoinHandle<()>,
     started: Instant,
@@ -78,8 +80,8 @@ struct Saved {
 
 /// What the user asked for in this frame.
 enum Action {
-    ChooseFolder,
-    Scan(PathBuf),
+    Open,
+    Scan(Selection),
     ConfirmScan,
     CancelConfirm,
     Cancel,
@@ -91,7 +93,7 @@ enum Action {
 }
 
 impl App {
-    pub fn new(ctx: &Context, folder: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, selection: Option<Selection>) -> Self {
         ctx.set_theme(egui::Theme::Dark);
         ctx.all_styles_mut(|style| {
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -112,33 +114,33 @@ impl App {
             confirm: None,
             exit: Some(Box::new(|| std::process::exit(0))),
         };
-        if let Some(folder) = folder {
-            app.scan(ctx, folder);
+        if let Some(selection) = selection {
+            app.scan(ctx, selection);
         }
         app
     }
 
-    /// Reads a folder, after the user agrees to clear the answers, if there are
-    /// any. A new timeline has no answers.
-    fn ask_to_scan(&mut self, ctx: &Context, folder: PathBuf) {
+    /// Reads the clips, after the user agrees to clear the answers, if there
+    /// are any. A new timeline has no answers.
+    fn ask_to_scan(&mut self, ctx: &Context, selection: Selection) {
         let answered = self.open.as_ref().map_or(0, |(_, view)| view.answered());
         if answered > 0 {
-            self.confirm = Some(folder);
+            self.confirm = Some(selection);
         } else {
-            self.scan(ctx, folder);
+            self.scan(ctx, selection);
         }
     }
 
-    fn scan(&mut self, ctx: &Context, folder: PathBuf) {
+    fn scan(&mut self, ctx: &Context, selection: Selection) {
         self.confirm = None;
         self.error = None;
         self.saved = None;
         self.cancel_scan();
-        let (messages, thread) = loader::start(ctx.clone(), folder.clone());
+        let (messages, thread) = loader::start(ctx.clone(), selection.clone());
         self.scan = Some(Scan {
             messages,
             thread,
-            folder,
+            selection,
             started: Instant::now(),
             done: 0,
             total: 0,
@@ -179,12 +181,12 @@ impl App {
         match result {
             Some(Ok(library)) => {
                 let view = TimelineView::new(ctx, library);
-                self.open = self.scan.take().map(|scan| (scan.folder, view));
+                self.open = self.scan.take().map(|scan| (scan.selection, view));
             }
             Some(Err(reason)) => {
                 self.scan = None;
                 self.error = Some(Problem {
-                    title: "Could not open the folder",
+                    title: "Could not open the clips",
                     reason,
                 });
             }
@@ -227,7 +229,7 @@ impl App {
 
     /// Asks where to save the video, and starts the save.
     fn save(&mut self, ctx: &Context, frame: &eframe::Frame) {
-        let Some((folder, _)) = &self.open else {
+        let Some((selection, _)) = &self.open else {
             return;
         };
         let name = merge::file_name(chrono::Local::now().naive_local());
@@ -236,7 +238,7 @@ impl App {
             .set_title("Save video")
             .set_file_name(name)
             .add_filter("MP4 video", &["mp4"]);
-        if let Some(parent) = folder.parent() {
+        if let Some(parent) = selection.folder().and_then(Path::parent) {
             dialog = dialog.set_directory(parent);
         }
         let Some(mut output) = dialog.save_file() else {
@@ -301,21 +303,17 @@ impl App {
 
     fn act(&mut self, ctx: &Context, frame: &eframe::Frame, action: Action) {
         match action {
-            Action::ChooseFolder => {
-                let mut dialog = rfd::FileDialog::new()
-                    .set_parent(frame)
-                    .set_title("Open a folder of Live Photo clips");
-                if let Some((folder, _)) = &self.open {
-                    dialog = dialog.set_directory(folder);
-                }
-                if let Some(folder) = dialog.pick_folder() {
-                    self.ask_to_scan(ctx, folder);
+            Action::Open => {
+                let folder = self.open.as_ref().and_then(|(open, _)| open.folder());
+                let picked = open_dialog::pick(frame, folder).and_then(Selection::new);
+                if let Some(selection) = picked {
+                    self.ask_to_scan(ctx, selection);
                 }
             }
-            Action::Scan(folder) => self.ask_to_scan(ctx, folder),
+            Action::Scan(selection) => self.ask_to_scan(ctx, selection),
             Action::ConfirmScan => {
-                if let Some(folder) = self.confirm.take() {
-                    self.scan(ctx, folder);
+                if let Some(selection) = self.confirm.take() {
+                    self.scan(ctx, selection);
                 }
             }
             Action::CancelConfirm => self.confirm = None,
@@ -352,8 +350,8 @@ impl eframe::App for App {
             show_saved(ui, saved)
         } else if let Some(problem) = &self.error {
             show_error(ui, problem, self.open.is_some())
-        } else if let Some((folder, view)) = &mut self.open {
-            show_timeline(ui, folder, view)
+        } else if let Some((selection, view)) = &mut self.open {
+            show_timeline(ui, selection, view)
         } else {
             show_start(ui)
         };
@@ -366,9 +364,16 @@ impl eframe::App for App {
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             show_drop_hint(ui);
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(folder) = dropped.filter(|_| self.saving.is_none()) {
-            action = Some(Action::Scan(folder));
+        let dropped = ctx.input(|i| {
+            let paths = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_owned());
+            Selection::new(paths.collect())
+        });
+        if let Some(selection) = dropped.filter(|_| self.saving.is_none()) {
+            action = Some(Action::Scan(selection));
         }
         if let Some(action) = action {
             self.act(&ctx, frame, action);
@@ -385,18 +390,18 @@ fn show_start(ui: &mut Ui) -> Option<Action> {
             .inner_margin(Margin::symmetric(48, 40))
             .show(ui, |ui| {
                 ui.set_width(400.0);
-                ui.label(title("Open a folder of Live Photo clips"));
+                ui.label(title("Open Live Photo clips"));
                 ui.add_space(8.0);
                 ui.label(
                     "The app finds clips that show the same moment and lines them up \
                      on one timeline. Your files are not changed.",
                 );
                 ui.add_space(16.0);
-                if ui.add(primary_button("Open folder…")).clicked() {
-                    action = Some(Action::ChooseFolder);
+                if ui.add(primary_button("Open…")).clicked() {
+                    action = Some(Action::Open);
                 }
                 ui.add_space(8.0);
-                ui.label("or drop a folder here");
+                ui.label("Choose clips or a folder, or drop them here");
             });
     });
     action
@@ -405,7 +410,7 @@ fn show_start(ui: &mut Ui) -> Option<Action> {
 fn show_scan(ui: &mut Ui, scan: &Scan) -> Option<Action> {
     let mut action = None;
     centered(ui, 160.0, |ui| {
-        ui.label(title(&format!("Reading {}", folder_name(&scan.folder))));
+        ui.label(title(&format!("Reading {}", scan.selection.name())));
         ui.add_space(12.0);
         let fraction = scan.done as f32 / scan.total.max(1) as f32;
         ui.add(
@@ -576,8 +581,8 @@ fn show_error(ui: &mut Ui, problem: &Problem, can_go_back: bool) -> Option<Actio
         ui.add_space(8.0);
         ui.label(&problem.reason);
         ui.add_space(16.0);
-        if ui.add(primary_button("Open folder…")).clicked() {
-            action = Some(Action::ChooseFolder);
+        if ui.add(primary_button("Open…")).clicked() {
+            action = Some(Action::Open);
         }
         ui.add_space(4.0);
         if can_go_back && ui.button("Back to the timeline").clicked() {
@@ -587,7 +592,7 @@ fn show_error(ui: &mut Ui, problem: &Problem, can_go_back: bool) -> Option<Actio
     action
 }
 
-fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<Action> {
+fn show_timeline(ui: &mut Ui, selection: &Selection, view: &mut TimelineView) -> Option<Action> {
     let mut action = None;
     let frame = Frame::side_top_panel(ui.style()).inner_margin(10);
     Panel::top("header").frame(frame).show(ui, |ui| {
@@ -595,16 +600,18 @@ fn show_timeline(ui: &mut Ui, folder: &Path, view: &mut TimelineView) -> Option<
         Sides::new().shrink_left().truncate().show(
             ui,
             |ui| {
-                ui.label(RichText::new(folder_name(folder)).strong())
-                    .on_hover_text(folder.display().to_string());
+                ui.label(RichText::new(selection.name()).strong())
+                    .on_hover_text(selection.description());
             },
             |ui| {
-                let rescan = ui.button("Rescan").on_hover_text("Read this folder again");
+                let rescan = ui
+                    .button("Rescan")
+                    .on_hover_text("Read the same clips again");
                 if rescan.clicked() {
-                    action = Some(Action::Scan(folder.to_owned()));
+                    action = Some(Action::Scan(selection.clone()));
                 }
-                if ui.button("Open folder…").clicked() {
-                    action = Some(Action::ChooseFolder);
+                if ui.button("Open…").clicked() {
+                    action = Some(Action::Open);
                 }
                 if ui.add(primary_button("Save video…")).clicked() {
                     action = Some(Action::Save);
@@ -631,7 +638,7 @@ fn show_confirm(ctx: &Context, answered: usize) -> Option<Action> {
             format!("your answers to {answered} checks")
         };
         ui.label(format!(
-            "Reading a folder makes a new timeline. This clears {answers}."
+            "Reading clips makes a new timeline. This clears {answers}."
         ));
         ui.add_space(16.0);
         ui.horizontal(|ui| {
@@ -680,11 +687,6 @@ fn primary_button(text: &str) -> Button<'_> {
     Button::new(text).fill(ACCENT)
 }
 
-fn folder_name(folder: &Path) -> String {
-    let name = folder.file_name().unwrap_or(folder.as_os_str());
-    name.display().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -724,7 +726,9 @@ mod tests {
             test_folder::harness(width).build_eframe(|cc| App::new(&cc.egui_ctx, None));
         test_folder::use_app_texture_limit(&mut harness);
         let ctx = harness.ctx.clone();
-        harness.state_mut().scan(&ctx, folder.to_owned());
+        harness
+            .state_mut()
+            .scan(&ctx, test_folder::selection(&[folder]));
         test_folder::wait_for(&mut harness, "the timeline", |app| app.scan.is_none());
         let error = harness.state().error.as_ref().map(|e| &e.reason);
         assert!(error.is_none(), "{error:?}");
@@ -762,6 +766,57 @@ mod tests {
         assert_eq!(answered(harness.state()), Some(0));
     }
 
+    /// A file that the harness drops on the window.
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|error| error.to_string())
+        }
+    }
+
+    #[test]
+    fn dropped_clips_open_and_a_rescan_reads_the_same_clips() {
+        let folder = test_folder::with_one_check();
+        let note = folder.path().join("notes.txt");
+        std::fs::write(&note, "not a clip").unwrap();
+        let mut harness =
+            test_folder::harness(WIDTH).build_eframe(|cc| App::new(&cc.egui_ctx, None));
+        test_folder::use_app_texture_limit(&mut harness);
+        // Not `broken.MOV`, which the folder also has.
+        for path in [
+            folder.path().join("first.MOV"),
+            folder.path().join("second.MOV"),
+            note,
+        ] {
+            harness
+                .input_mut()
+                .dropped_files
+                .push(Arc::new(Dropped(path)));
+        }
+        harness.step();
+        test_folder::wait_for(&mut harness, "the timeline", |app| app.scan.is_none());
+
+        let folder_name = folder.path().file_name().unwrap().display().to_string();
+        let check = |harness: &Harness<'_, App>| {
+            harness.get_by_label(&format!("3 files from {folder_name}"));
+            harness.get_by_label("2 clips, 1 moment with overlaps");
+            harness.get_by_label("1 file not read");
+        };
+        check(&harness);
+
+        harness.get_by_label("Rescan").click();
+        harness.run_ok();
+        assert!(harness.state().scan.is_some());
+        test_folder::wait_for(&mut harness, "the new timeline", |app| app.scan.is_none());
+        check(&harness);
+    }
+
     #[test]
     fn a_scan_that_a_bug_stops_shows_an_error() {
         let folder = test_folder::with_one_check();
@@ -777,11 +832,13 @@ mod tests {
             limit < page_width,
             "the harness allows textures of {limit} pixels, so the loader does not fail"
         );
-        harness.state_mut().scan(&ctx, folder.path().to_owned());
+        harness
+            .state_mut()
+            .scan(&ctx, test_folder::selection(&[folder.path()]));
         test_folder::wait_for(&mut harness, "the end of the scan", |app| {
             app.scan.is_none()
         });
-        harness.get_by_label("Could not open the folder");
+        harness.get_by_label("Could not open the clips");
         harness.get_by_label("Reading stopped because of an error in the app.");
     }
 
@@ -830,7 +887,9 @@ mod tests {
         };
         harness.state_mut().exit = Some(Box::new(exit));
         let ctx = harness.ctx.clone();
-        harness.state_mut().scan(&ctx, folder.path().to_owned());
+        harness
+            .state_mut()
+            .scan(&ctx, test_folder::selection(&[folder.path()]));
         // The workers run ffmpeg on each clip, which takes much longer than
         // this, so they still read when the window closes.
         harness.state_mut().cancel_scan();

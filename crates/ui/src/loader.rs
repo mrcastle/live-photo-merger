@@ -1,6 +1,7 @@
-//! Reads a folder of clips on background threads, so the window stays
-//! responsive.
+//! Reads the clips that the user opened on background threads, so the window
+//! stays responsive.
 
+use crate::selection::Selection;
 use eframe::egui::{
     pos2, vec2, ColorImage, Context, Rect, TextureHandle, TextureId, TextureOptions,
 };
@@ -82,9 +83,9 @@ pub fn texture(ctx: &Context, name: &str, picture: &Picture) -> TextureHandle {
     ctx.load_texture(name, image, TextureOptions::LINEAR)
 }
 
-/// Starts to read a folder. To cancel, drop the receiver. The thread ends when
+/// Starts to read the clips. To cancel, drop the receiver. The thread ends when
 /// its workers have finished their files, which can be seconds after a cancel.
-pub fn start(ctx: Context, folder: PathBuf) -> (Receiver<Message>, JoinHandle<()>) {
+pub fn start(ctx: Context, selection: Selection) -> (Receiver<Message>, JoinHandle<()>) {
     let (sender, receiver) = channel();
     let thread = thread::spawn(move || {
         let send = |message| {
@@ -92,7 +93,7 @@ pub fn start(ctx: Context, folder: PathBuf) -> (Receiver<Message>, JoinHandle<()
             ctx.request_repaint();
             sent
         };
-        let result = read(&ctx, &folder, |done, total| {
+        let result = read(&ctx, &selection, |done, total| {
             send(Message::Progress { done, total })
         });
         match result {
@@ -107,16 +108,13 @@ pub fn start(ctx: Context, folder: PathBuf) -> (Receiver<Message>, JoinHandle<()
 /// Returns `None` if `progress` returns false, which cancels the work.
 fn read(
     ctx: &Context,
-    folder: &Path,
+    selection: &Selection,
     progress: impl Fn(usize, usize) -> bool + Sync,
 ) -> Result<Option<Library>, String> {
-    if !folder.is_dir() {
-        return Err(format!("{} is not a folder.", folder.display()));
-    }
     ffmpeg::check_installed()?;
-    let files = probe::find_files(folder, "mov").map_err(|e| e.to_string())?;
+    let (files, mut skipped) = selection.clips()?;
     if files.is_empty() {
-        return Err("This folder has no Live Photo clips (.mov files).".into());
+        return Err("There are no Live Photo clips (.mov files) to read.".into());
     }
 
     let total = files.len();
@@ -128,7 +126,6 @@ fn read(
     };
 
     let mut clips = Vec::new();
-    let mut skipped = Vec::new();
     let mut frames = HashMap::new();
     let mut strips = HashMap::new();
     for (path, result) in results {
@@ -147,7 +144,7 @@ fn read(
         }
     }
     if clips.is_empty() {
-        return Err("None of the .mov files in this folder could be read.".into());
+        return Err("None of the .mov files could be read.".into());
     }
     let mut times: HashMap<PathBuf, Vec<f64>> = frames
         .iter()

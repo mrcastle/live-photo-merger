@@ -14,10 +14,19 @@ clap = "4.0"
 ctrlc = "3.4"
 eframe = "0.38"
 egui_kittest = { version = "0.38", features = ["eframe"] }
+raw-window-handle = "0.6"
 rfd = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tempfile = "3"
+# The version that eframe uses, so the build has one copy.
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+# For the `implement` macro, which needs this crate by name.
+windows-core = "0.62"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
