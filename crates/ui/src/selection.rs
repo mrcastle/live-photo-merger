@@ -1,7 +1,9 @@
 //! What the user opened: folders, clips, or both.
 
 use live_photo_merger_core::probe::{self, Skipped};
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{self, Path, PathBuf};
 
 const EXTENSION: &str = "mov";
 /// The hover text lists at most this many paths.
@@ -22,6 +24,12 @@ pub struct Selection {
 impl Selection {
     /// Returns `None` if there are no paths.
     pub fn new(paths: Vec<PathBuf>) -> Option<Self> {
+        // A relative path, such as an argument typed in the clip folder, has
+        // no folder name for the header and no start folder for the dialogs.
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|path| path::absolute(&path).unwrap_or(path))
+            .collect();
         let first = paths.first()?;
         let folder = if first.is_dir() {
             Some(first.clone())
@@ -85,9 +93,11 @@ impl Selection {
                 });
             }
         }
-        // A clip and its folder can both be in the selection.
+        // A clip and its folder can both be in the selection, and the two
+        // paths can differ in letter case or in `..` parts.
         clips.sort();
-        clips.dedup();
+        let mut seen = HashSet::new();
+        clips.retain(|clip| seen.insert(fs::canonicalize(clip).unwrap_or_else(|_| clip.clone())));
         Ok((clips, skipped))
     }
 }
@@ -104,7 +114,7 @@ fn file_name(path: &Path) -> String {
 
 /// Returns the name of one folder or file, for example `Phone import`. For
 /// files from one folder, returns `3 files from Phone import`, and otherwise,
-/// for example, `1 folder and 3 files`.
+/// for example, `3 files` or `1 folder and 3 files`.
 fn name(paths: &[PathBuf]) -> String {
     if let [path] = paths {
         return file_name(path);
@@ -118,6 +128,7 @@ fn name(paths: &[PathBuf]) -> String {
         }
     }
     match (folders, files) {
+        (0, files) => format!("{files} files"),
         (folders, 0) => format!("{folders} folders"),
         (folders, files) => format!("{} and {}", count(folders, "folder"), count(files, "file")),
     }
@@ -135,7 +146,6 @@ fn count(n: usize, noun: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_folder::selection;
-    use std::fs;
     use tempfile::TempDir;
 
     /// Makes `Phone import/` with two clips and a note, and a clip in a
@@ -188,6 +198,34 @@ mod tests {
             ]
         );
         assert_eq!(selection.name(), "2 folders and 1 file");
+    }
+
+    #[test]
+    fn the_same_clip_written_two_ways_is_read_one_time() {
+        let (_root, folder) = folder();
+        let roundabout = folder.join("older").join("..").join("a.MOV");
+        let mut paths = vec![folder.clone(), roundabout];
+        if cfg!(windows) {
+            paths.push(folder.join("A.mov"));
+        }
+        let (clips, _) = Selection::new(paths).unwrap().clips().unwrap();
+        assert_eq!(clips.len(), 2, "{clips:?}");
+    }
+
+    #[test]
+    fn files_from_two_folders_are_counted() {
+        let (_root, folder) = folder();
+        let selection = selection(&[&folder.join("a.MOV"), &folder.join("older/c.MOV")]);
+        assert_eq!(selection.name(), "2 files");
+    }
+
+    #[test]
+    fn relative_paths_name_their_folder() {
+        let selection = Selection::new(vec!["a.MOV".into(), "b.MOV".into()]).unwrap();
+        let here = std::env::current_dir().unwrap();
+        let name = here.file_name().unwrap().display();
+        assert_eq!(selection.name(), format!("2 files from {name}"));
+        assert_eq!(selection.folder(), Some(here.as_path()));
     }
 
     #[test]
