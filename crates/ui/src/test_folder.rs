@@ -3,6 +3,7 @@
 
 use crate::app;
 use crate::loader::{self, Library, Message};
+use crate::selection::Selection;
 use eframe::egui::{vec2, Context};
 use egui_kittest::{Harness, HarnessBuilder};
 use live_photo_merger_core::test_clips::TestClip;
@@ -41,7 +42,7 @@ pub fn with_one_check() -> TempDir {
 
 /// Reads a folder with the loader of the app.
 pub fn load(ctx: &Context, folder: &Path) -> Library {
-    let (messages, _) = loader::start(ctx.clone(), folder.to_owned());
+    let (messages, _) = loader::start(ctx.clone(), selection(&[folder]));
     for message in &messages {
         match message {
             Message::Progress { .. } => {}
@@ -50,6 +51,10 @@ pub fn load(ctx: &Context, folder: &Path) -> Library {
         }
     }
     panic!("the loader stopped without a result");
+}
+
+pub fn selection(paths: &[&Path]) -> Selection {
+    Selection::new(paths.iter().map(|path| path.to_path_buf()).collect()).unwrap()
 }
 
 /// Returns a harness builder with the height of the app's window.

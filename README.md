@@ -36,11 +36,20 @@ The programs are `live-photo-merger-ui` (desktop app) and `live-photo-merger` (c
 cargo run --release -p live-photo-merger-ui
 ```
 
-Click "Open folder…", or drop a folder on the window. You can also give the folder when you start the app:
+Click "Open…". The Open dialog shows the `.mov` clips:
+
+- To open clips, select one or more and click "Open".
+- To open all clips in a folder, go into the folder and click "Use this folder".
+
+You can also drop clips, folders, or both on the window. The app reads the `.mov` files in each folder, but not in its subfolders. A dropped file that is not a `.mov` file is in the list of files that the app did not read.
+
+You can also give clips and folders when you start the app:
 
 ```
-cargo run --release -p live-photo-merger-ui -- <FOLDER>
+cargo run --release -p live-photo-merger-ui -- <FOLDER or CLIP>...
 ```
+
+On macOS, the Open dialog can select clips and folders together. On Linux, it selects only clips; drop a folder to open it.
 
 The app shows how many clips it has read and about how much time is left. "Cancel" stops it.
 
@@ -74,11 +83,11 @@ To compare the clips, move the playhead through the overlap with the arrow keys.
 
 If you do not answer, the video leaves out the dimmed part. A checked overlap has a grey outline. The header shows how many overlaps are not checked.
 
-"Rescan", "Open folder…" and a dropped folder make a new timeline, which has no answers. If you have answered a check, the app asks before it reads the folder.
+"Rescan" reads the same clips and folders again. "Rescan", "Open…" and a drop make a new timeline, which has no answers. If you have answered a check, the app asks before it reads the clips.
 
 ### Save the video
 
-Click "Save video…". The Save dialog opens in the folder above the clip folder, with a name that has the time of the save, for example `live-photos-2026-12-14_153000.mp4`.
+Click "Save video…". The Save dialog opens in the folder above the folder of the clips, with a name that has the time of the save, for example `live-photos-2026-12-14_153000.mp4`.
 
 The app shows how much of the video is saved and about how much time is left. "Cancel" stops the save and leaves no file. At the end, "Show in folder" opens the folder of the video.
 
@@ -196,7 +205,9 @@ crates/
   ui/               live-photo-merger-ui: the desktop app (egui)
     src/main.rs       window setup
     src/app.rs        start, progress, save and error screens
-    src/loader.rs     background reading of a folder
+    src/selection.rs  the clips and folders that the user opened
+    src/open_dialog.rs  the Open dialog for clips and folders
+    src/loader.rs     background reading of the clips
     src/moments.rs    place of each clip on the timeline
     src/timeline_view.rs  timeline, overview, preview and check answers
     src/stills.rs     sharp frames for the preview
