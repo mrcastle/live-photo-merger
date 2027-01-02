@@ -53,7 +53,6 @@ pub fn load(ctx: &Context, folder: &Path) -> Library {
     panic!("the loader stopped without a result");
 }
 
-/// Returns a selection of the paths.
 pub fn selection(paths: &[&Path]) -> Selection {
     Selection::new(paths.iter().map(|path| path.to_path_buf()).collect()).unwrap()
 }

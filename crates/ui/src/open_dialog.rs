@@ -1,10 +1,4 @@
 //! The Open dialog, for clips, a folder, or both.
-//!
-//! On Windows, the folder picker of the system dialog does not show files, and
-//! no option lets it pick files and folders. So the app uses the file picker,
-//! which shows the clips, and adds a "Use this folder" button to it, as in
-//! Microsoft's Common File Dialog Modes sample:
-//! <https://learn.microsoft.com/en-us/windows/win32/shell/samples-commonfiledialogmodes>
 
 use eframe::Frame;
 use std::path::{Path, PathBuf};
@@ -16,7 +10,6 @@ const TITLE: &str = "Open Live Photo clips or a folder";
 pub fn pick(frame: &Frame, folder: Option<&Path>) -> Option<Vec<PathBuf>> {
     #[cfg(windows)]
     let paths = win::pick(frame, folder);
-    // The macOS dialog can pick files and folders.
     #[cfg(target_os = "macos")]
     let paths = dialog(frame, folder).pick_files_or_folders();
     // The dialogs on Linux cannot pick files and folders together, so a
@@ -141,8 +134,6 @@ mod win {
         }
     }
 
-    /// Returns the file system path of a shell item.
-    ///
     /// # Safety
     ///
     /// `item` must be a valid shell item.
@@ -212,8 +203,6 @@ mod win {
         }
     }
 
-    /// The dialog takes the listener only as this interface. The events
-    /// accept what the user does, so the dialog works as usual.
     impl IFileDialogEvents_Impl for Events_Impl {
         fn OnFileOk(&self, _: Ref<IFileDialog>) -> Result<()> {
             Ok(())
